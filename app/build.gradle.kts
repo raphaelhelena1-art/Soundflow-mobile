@@ -14,8 +14,8 @@ android {
         minSdk = 26 // Android 8.0+, couvre la grande majorité des appareils actifs
         //noinspection GradleDependency,ExpiredTargetSdkVersion,EditedTargetSdkVersion
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.0.7"
+        versionCode = 9
+        versionName = "1.0.8"
 
         ndk {
             abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))

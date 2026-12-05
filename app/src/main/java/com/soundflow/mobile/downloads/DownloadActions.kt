@@ -5,7 +5,6 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.work.Data
 import androidx.work.OneTimeWorkRequest
-import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import com.soundflow.mobile.R
 import com.soundflow.mobile.YoutubeDownloadWorker
@@ -36,11 +35,10 @@ suspend fun performDownload(
         .putBoolean("DOWNLOAD_VIDEO", downloadVideo)
         .build()
 
-    // 2. Création et envoi de la tâche WorkManager accélérée
+    // 2. Création et envoi de la tâche WorkManager
     val downloadWorkRequest = OneTimeWorkRequest.Builder(YoutubeDownloadWorker::class.java)
         .setInputData(inputData)
         .addTag("download_$id")
-        .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
         .build()
 
     // 3. Enregistrement initial dans le ViewModel (état "en cours")

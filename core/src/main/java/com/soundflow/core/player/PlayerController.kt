@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.media.audiofx.Equalizer
 import android.net.Uri
-import java.io.File
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -12,8 +11,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.soundflow.core.extraction.YouTubeRepository
 import com.google.common.util.concurrent.MoreExecutors
+import com.soundflow.core.extraction.YouTubeRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,22 +25,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.io.File
 
 enum class EqualizerPreset { FLAT, BASS_BOOST, TREBLE_BOOST, VOCAL }
 
 /**
  * Point d'entrée unique pour l'UI : joue un morceau ou une file (playlist), met en pause,
- * gère le mode de lecture (aléatoire / répétition toutes / répétition une seule — mutuellement
- * exclusifs, activer l'un désactive l'autre) et précédent/suivant.
- *
- * La file et le mode sont gérés entièrement côté app (pas via shuffleModeEnabled/repeatMode
- * d'ExoPlayer), pour un contrôle total et prévisible du comportement.
+ * gère le mode de lecture (aléatoire / répétition toutes / répétition une seule — sans mode vide)
+ * et garantit la ré-obtention dynamique des flux expirés et l'enchaînement fluide.
  */
 @UnstableApi
 class PlayerController(private val context: Context) {
 
     private val youtubeRepository = YouTubeRepository()
     private var mediaController: MediaController? = null
+    private var controllerDeferred = CompletableDeferred<MediaController>()
+
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var positionUpdateJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -49,6 +50,7 @@ class PlayerController(private val context: Context) {
     private var equalizer: Equalizer? = null
 
     private val preloadedTracks = java.util.concurrent.ConcurrentHashMap<String, Track>()
+    private val failedRetries = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     var localResolver: (suspend (String) -> String?)? = null
 
@@ -65,6 +67,7 @@ class PlayerController(private val context: Context) {
     private val _playbackMode = MutableStateFlow(PlaybackMode.SHUFFLE)
     val playbackMode: StateFlow<PlaybackMode> = _playbackMode.asStateFlow()
 
+    private var previousPlaybackMode: PlaybackMode = PlaybackMode.SHUFFLE
     private var lastBackClickTime = 0L
 
     private val broadcastReceiver = object : android.content.BroadcastReceiver() {
@@ -133,46 +136,150 @@ class PlayerController(private val context: Context) {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val controller = mediaController ?: return
-            currentIndex = controller.currentMediaItemIndex
-            val track = queue.getOrNull(currentIndex)
-            if (track != null) {
-                val resolved = preloadedTracks[track.id] ?: track
-                _state.update { it.copy(currentTrack = resolved) }
+            val newIndex = controller.currentMediaItemIndex
+            if (newIndex !in queue.indices) return
+            currentIndex = newIndex
+
+            val track = queue.getOrNull(currentIndex) ?: return
+            _state.update { it.copy(currentTrack = track) }
+
+            // Si la piste nécessite une résolution réseau immédiate à la transition
+            if (needsStreamResolution(track)) {
+                scope.launch(Dispatchers.IO) {
+                    val resolved = resolvePlayableTrack(track)
+                    if (resolved != null && resolved.mediaUrl != track.mediaUrl) {
+                        preloadedTracks[track.id] = resolved
+                        queue = queue.toMutableList().apply { set(currentIndex, resolved) }
+                        withContext(Dispatchers.Main) {
+                            _state.update { it.copy(currentTrack = resolved) }
+                            if (controller.currentMediaItemIndex == currentIndex) {
+                                controller.replaceMediaItem(currentIndex, buildMediaItem(resolved))
+                            }
+                        }
+                    }
+                }
             }
+
+            prefetchNextTrack(currentIndex + 1)
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val message = error.cause?.message ?: error.message ?: error.errorCodeName
-            _state.update { it.copy(isPlaying = false, isBuffering = false, errorMessage = message) }
-            mediaController?.stop()
-            mediaController?.clearMediaItems()
+            val currentTrack = _state.value.currentTrack
+            val trackId = currentTrack?.id
+
+            if (currentTrack != null && !failedRetries.contains(trackId)) {
+                failedRetries.add(trackId)
+                // Tentative automatique de ré-obtention d'URL fraîche
+                scope.launch(Dispatchers.IO) {
+                    val freshTrack = resolvePlayableTrack(currentTrack.copy(mediaUrl = currentTrack.id))
+                    if (freshTrack != null && freshTrack.mediaUrl != currentTrack.mediaUrl) {
+                        withContext(Dispatchers.Main) {
+                            val controller = mediaController ?: return@withContext
+                            val idx = controller.currentMediaItemIndex
+                            if (idx in queue.indices) {
+                                preloadedTracks[freshTrack.id] = freshTrack
+                                queue = queue.toMutableList().apply { set(idx, freshTrack) }
+                                _state.update { it.copy(currentTrack = freshTrack, isBuffering = true) }
+                                controller.replaceMediaItem(idx, buildMediaItem(freshTrack))
+                                controller.prepare()
+                                controller.play()
+                                return@withContext
+                            }
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            handleUnplayableTrack(currentTrack, error)
+                        }
+                    }
+                }
+            } else {
+                handleUnplayableTrack(currentTrack, error)
+            }
+        }
+    }
+
+    private fun handleUnplayableTrack(track: Track?, error: PlaybackException) {
+        val message = "Lecture impossible : ${track?.title ?: error.errorCodeName}"
+        _state.update { it.copy(isPlaying = false, isBuffering = false, errorMessage = message) }
+
+        // Avance automatiquement vers la piste suivante au lieu de bloquer et de vider la file d'attente
+        scope.launch(Dispatchers.Main) {
+            delay(1200)
+            skipToNext()
         }
     }
 
     fun connect() {
+        if (mediaController?.isConnected == true) return
+        if (controllerDeferred.isCompleted) {
+            controllerDeferred = CompletableDeferred()
+        }
         val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val controllerFuture = MediaController.Builder(context, sessionToken).buildAsync()
         controllerFuture.addListener(
             {
-                mediaController = controllerFuture.get().also { it.addListener(playerListener) }
-                _player.update { mediaController }
+                runCatching {
+                    val controller = controllerFuture.get()
+                    controller.addListener(playerListener)
+                    mediaController = controller
+                    _player.update { controller }
+                    controllerDeferred.complete(controller)
+                }.onFailure {
+                    android.util.Log.e("SoundFlow", "Erreur lors de la connexion MediaController", it)
+                }
             },
             MoreExecutors.directExecutor(),
         )
     }
 
+    private suspend fun getController(): MediaController? {
+        val controller = mediaController
+        if (controller != null && controller.isConnected) return controller
 
-
-
+        connect()
+        return runCatching {
+            withContext(Dispatchers.IO) {
+                withTimeout(3000L) {
+                    controllerDeferred.await()
+                }
+            }
+        }.getOrNull() ?: mediaController
+    }
 
     fun skipToNext() {
-        mediaController?.seekToNextMediaItem()
-        mediaController?.play()
+        scope.launch(Dispatchers.Main) {
+            val controller = getController() ?: return@launch
+            if (_playbackMode.value == PlaybackMode.SHUFFLE && queue.size > 1) {
+                val nextIndices = queue.indices.filterNot { it == currentIndex }
+                val nextIndex = nextIndices.random()
+                controller.seekTo(nextIndex, 0L)
+                controller.play()
+            } else if (controller.hasNextMediaItem()) {
+                controller.seekToNextMediaItem()
+                controller.play()
+            } else if (queue.isNotEmpty()) {
+                controller.seekTo(0, 0L)
+                controller.play()
+            }
+        }
     }
 
     fun skipToPrevious() {
-        mediaController?.seekToPreviousMediaItem()
-        mediaController?.play()
+        scope.launch(Dispatchers.Main) {
+            val controller = getController() ?: return@launch
+            if (_playbackMode.value == PlaybackMode.SHUFFLE && queue.size > 1) {
+                val prevIndices = queue.indices.filterNot { it == currentIndex }
+                val prevIndex = prevIndices.random()
+                controller.seekTo(prevIndex, 0L)
+                controller.play()
+            } else if (controller.hasPreviousMediaItem()) {
+                controller.seekToPreviousMediaItem()
+                controller.play()
+            } else if (queue.isNotEmpty()) {
+                controller.seekTo(queue.size - 1, 0L)
+                controller.play()
+            }
+        }
     }
 
     fun playTrack(track: Track) {
@@ -181,17 +288,14 @@ class PlayerController(private val context: Context) {
 
     fun playQueue(tracks: List<Track>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
+        playJob?.cancel()
+        preloadJob?.cancel()
         preloadedTracks.clear()
+        failedRetries.clear()
+
         queue = tracks
         currentIndex = startIndex.coerceIn(tracks.indices)
         if (_playbackMode.value == PlaybackMode.SHUFFLE) regenerateShuffleOrder()
-
-        val controller = mediaController ?: return
-        playJob?.cancel()
-
-        if (controller.isPlaying) {
-            controller.pause()
-        }
 
         _state.update {
             it.copy(
@@ -200,48 +304,99 @@ class PlayerController(private val context: Context) {
             )
         }
 
-        playJob = scope.launch(Dispatchers.IO) {
-            val resolvedTracks = queue.map { t ->
-                preloadedTracks[t.id] ?: resolvePlayableTrack(t) ?: t
+        playJob = scope.launch(Dispatchers.Main) {
+            val controller = getController()
+            if (controller == null) {
+                _state.update { it.copy(isBuffering = false, errorMessage = "Service de lecture indisponible") }
+                return@launch
             }
-            resolvedTracks.forEach { preloadedTracks[it.id] = it }
 
-            val currentResolved = resolvedTracks.getOrNull(currentIndex) ?: resolvedTracks.first()
+            if (controller.isPlaying) {
+                controller.pause()
+            }
 
-            withContext(Dispatchers.Main) {
-                _state.update { it.copy(currentTrack = currentResolved, isBuffering = false) }
+            val targetTrack = queue[currentIndex]
 
-                val mediaItems = resolvedTracks.map { buildMediaItem(it) }
-                controller.setMediaItems(mediaItems, currentIndex, 0L)
-                controller.repeatMode = if (_playbackMode.value == PlaybackMode.REPEAT_ONE) {
-                    Player.REPEAT_MODE_ONE
-                } else {
-                    Player.REPEAT_MODE_OFF
+            // 1. Résolution immédiate du morceau sélectionné uniquement (< 1s)
+            val resolvedTarget = withContext(Dispatchers.IO) {
+                preloadedTracks[targetTrack.id] ?: resolvePlayableTrack(targetTrack) ?: targetTrack
+            }
+            preloadedTracks[resolvedTarget.id] = resolvedTarget
+
+            val updatedQueue = queue.toMutableList().apply { set(currentIndex, resolvedTarget) }
+            queue = updatedQueue
+
+            _state.update { it.copy(currentTrack = resolvedTarget, isBuffering = false) }
+
+            val mediaItems = queue.map { buildMediaItem(it) }
+            controller.setMediaItems(mediaItems, currentIndex, 0L)
+            updateExoPlayerRepeatMode(_playbackMode.value)
+            controller.prepare()
+            controller.play()
+
+            // 2. Chargement différé en tâche de fond pour la piste suivante
+            prefetchNextTrack(currentIndex + 1)
+        }
+    }
+
+    private fun prefetchNextTrack(nextIndex: Int) {
+        val targetIndex = if (nextIndex in queue.indices) nextIndex else if (queue.isNotEmpty()) 0 else return
+        val nextTrack = queue.getOrNull(targetIndex) ?: return
+        if (!needsStreamResolution(nextTrack) || preloadedTracks.containsKey(nextTrack.id)) return
+
+        preloadJob?.cancel()
+        preloadJob = scope.launch(Dispatchers.IO) {
+            val resolved = resolvePlayableTrack(nextTrack)
+            if (resolved != null) {
+                preloadedTracks[resolved.id] = resolved
+                val controller = mediaController
+                if (controller != null && targetIndex in queue.indices) {
+                    queue = queue.toMutableList().apply { set(targetIndex, resolved) }
+                    withContext(Dispatchers.Main) {
+                        controller.replaceMediaItem(targetIndex, buildMediaItem(resolved))
+                    }
                 }
-                controller.prepare()
-                controller.play()
             }
         }
     }
 
+    private fun uriToFile(uriString: String): File? {
+        if (uriString.isBlank()) return null
+        val uri = Uri.parse(uriString)
+        val path = if (uri.scheme == "file") uri.path else uriString
+        if (path.isNullOrBlank()) return null
+        val decodedPath = Uri.decode(path) ?: path
+        return File(decodedPath)
+    }
 
+    private fun needsStreamResolution(track: Track): Boolean {
+        if (track.isDownloaded) return false
+        val url = track.mediaUrl
+        if (url.startsWith("file:", ignoreCase = true) || url.startsWith("content:", ignoreCase = true)) return false
+        if (url.contains("googlevideo.com") && !isUrlExpired(url)) return false
+        return true
+    }
 
-
+    private fun isUrlExpired(url: String): Boolean {
+        val expireParam = Regex("""expire=(\d+)""").find(url)?.groupValues?.get(1)?.toLongOrNull() ?: return false
+        val currentSec = System.currentTimeMillis() / 1000
+        return currentSec >= (expireParam - 60)
+    }
 
     private suspend fun resolvePlayableTrack(track: Track): Track? = withContext(Dispatchers.IO) {
         val isFileScheme = track.mediaUrl.startsWith("file:", ignoreCase = true)
         val isContentScheme = track.mediaUrl.startsWith("content:", ignoreCase = true)
 
         if (isFileScheme) {
-            val filePath = Uri.parse(track.mediaUrl).path
-            if (filePath != null && File(filePath).exists() && File(filePath).length() > 0) {
+            val file = uriToFile(track.mediaUrl)
+            if (file != null && file.exists() && file.length() > 0) {
                 return@withContext track
             }
         } else if (isContentScheme) {
             return@withContext track
         } else if (track.isDownloaded) {
-            val filePath = Uri.parse(track.mediaUrl).path
-            if (filePath != null && File(filePath).exists() && File(filePath).length() > 0) {
+            val file = uriToFile(track.mediaUrl)
+            if (file != null && file.exists() && file.length() > 0) {
                 return@withContext track
             }
         }
@@ -249,8 +404,8 @@ class PlayerController(private val context: Context) {
         // Tente la résolution via le résolveur local (si téléchargé sur le téléphone)
         val resolvedLocalUri = localResolver?.invoke(track.id) ?: localResolver?.invoke(track.mediaUrl)
         if (!resolvedLocalUri.isNullOrBlank()) {
-            val localPath = Uri.parse(resolvedLocalUri).path
-            if (localPath != null && File(localPath).exists() && File(localPath).length() > 0) {
+            val file = uriToFile(resolvedLocalUri)
+            if (file != null && file.exists() && file.length() > 0) {
                 return@withContext track.copy(
                     mediaUrl = resolvedLocalUri,
                     isDownloaded = true,
@@ -258,25 +413,32 @@ class PlayerController(private val context: Context) {
             }
         }
 
+        if (track.mediaUrl.contains("googlevideo.com") && !isUrlExpired(track.mediaUrl)) {
+            return@withContext track
+        }
+
         val videoUrl = when {
             track.mediaUrl.contains("youtube.com") || track.mediaUrl.contains("youtu.be") -> track.mediaUrl
             track.id.contains("youtube.com") || track.id.contains("youtu.be") -> track.id
             track.id.startsWith("http") -> track.id
-            else -> "https://www.youtube.com/watch?v=${track.id}"
+            track.id.length in 10..12 && !track.id.contains(" ") -> "https://www.youtube.com/watch?v=${track.id}"
+            else -> null
         }
 
-        val resolved = runCatching {
-            val streams = youtubeRepository.resolvePlaybackStreams(videoUrl)
-            val playableUrl = streams.combinedVideoUrl ?: streams.audioUrl
-            if (playableUrl != null) {
-                track.copy(
-                    mediaUrl = playableUrl,
-                    hasVideo = streams.combinedVideoUrl != null,
-                )
-            } else null
-        }.getOrNull()
+        if (videoUrl != null) {
+            val resolved = runCatching {
+                val streams = youtubeRepository.resolvePlaybackStreams(videoUrl)
+                val playableUrl = streams.combinedVideoUrl ?: streams.audioUrl
+                if (playableUrl != null) {
+                    track.copy(
+                        mediaUrl = playableUrl,
+                        hasVideo = streams.combinedVideoUrl != null,
+                    )
+                } else null
+            }.getOrNull()
 
-        if (resolved != null) return@withContext resolved
+            if (resolved != null) return@withContext resolved
+        }
 
         runCatching {
             val bestMatch = youtubeRepository.searchBestMatch(
@@ -310,8 +472,10 @@ class PlayerController(private val context: Context) {
         .build()
 
     fun togglePlayPause() {
-        val controller = mediaController ?: return
-        if (controller.isPlaying) controller.pause() else controller.play()
+        scope.launch(Dispatchers.Main) {
+            val controller = getController() ?: return@launch
+            if (controller.isPlaying) controller.pause() else controller.play()
+        }
     }
 
     fun seekTo(positionMs: Long) {
@@ -322,34 +486,59 @@ class PlayerController(private val context: Context) {
         _state.update { it.copy(errorMessage = null) }
     }
 
-    /** Bascule aléatoire : l'activer désactive toute répétition en cours. Le réactiver l'annule. */
+    /**
+     * Bascule aléatoire : active SHUFFLE sans passer par un mode vide.
+     * Si déjà en SHUFFLE, repasse au mode de répétition précédent (REPEAT_ALL par défaut).
+     */
     fun toggleShuffle() {
-        if (_playbackMode.value == PlaybackMode.SHUFFLE) {
-            _playbackMode.update { PlaybackMode.SEQUENTIAL }
-            mediaController?.repeatMode = Player.REPEAT_MODE_OFF
-        } else {
-            regenerateShuffleOrder()
-            _playbackMode.update { PlaybackMode.SHUFFLE }
-            mediaController?.repeatMode = Player.REPEAT_MODE_OFF
+        _playbackMode.update { current ->
+            val next = if (current == PlaybackMode.SHUFFLE) {
+                if (previousPlaybackMode != PlaybackMode.SHUFFLE && previousPlaybackMode != PlaybackMode.SEQUENTIAL) {
+                    previousPlaybackMode
+                } else {
+                    PlaybackMode.REPEAT_ALL
+                }
+            } else {
+                previousPlaybackMode = current
+                PlaybackMode.SHUFFLE
+            }
+            updateExoPlayerRepeatMode(next)
+            next
         }
     }
 
-    /** Cycle Désactivé/Aléatoire → Toutes → Une seule → Désactivé. */
+    /**
+     * Cycle les modes : SHUFFLE -> REPEAT_ALL -> REPEAT_ONE -> SHUFFLE.
+     * Il est impossible de sélectionner un mode vide.
+     */
     fun cycleRepeatMode() {
         _playbackMode.update { current ->
-            val nextMode = when (current) {
-                PlaybackMode.REPEAT_ALL -> PlaybackMode.REPEAT_ONE
-                PlaybackMode.REPEAT_ONE -> PlaybackMode.SEQUENTIAL
-                PlaybackMode.SEQUENTIAL -> PlaybackMode.REPEAT_ALL
+            val next = when (current) {
                 PlaybackMode.SHUFFLE -> PlaybackMode.REPEAT_ALL
+                PlaybackMode.REPEAT_ALL -> PlaybackMode.REPEAT_ONE
+                PlaybackMode.REPEAT_ONE -> PlaybackMode.SHUFFLE
+                PlaybackMode.SEQUENTIAL -> PlaybackMode.SHUFFLE
             }
-            val targetRepeatMode = if (nextMode == PlaybackMode.REPEAT_ONE) {
-                Player.REPEAT_MODE_ONE
-            } else {
-                Player.REPEAT_MODE_OFF
+            updateExoPlayerRepeatMode(next)
+            next
+        }
+    }
+
+    private fun updateExoPlayerRepeatMode(mode: PlaybackMode) {
+        val controller = mediaController ?: return
+        when (mode) {
+            PlaybackMode.REPEAT_ONE -> {
+                controller.shuffleModeEnabled = false
+                controller.repeatMode = Player.REPEAT_MODE_ONE
             }
-            mediaController?.repeatMode = targetRepeatMode
-            nextMode
+            PlaybackMode.REPEAT_ALL -> {
+                controller.shuffleModeEnabled = false
+                controller.repeatMode = Player.REPEAT_MODE_ALL
+            }
+            PlaybackMode.SHUFFLE, PlaybackMode.SEQUENTIAL -> {
+                controller.shuffleModeEnabled = true
+                controller.repeatMode = Player.REPEAT_MODE_ALL
+            }
         }
     }
 
@@ -411,6 +600,7 @@ class PlayerController(private val context: Context) {
         playJob?.cancel()
         preloadJob?.cancel()
         preloadedTracks.clear()
+        failedRetries.clear()
         positionUpdateJob?.cancel()
         sleepTimerJob?.cancel()
         equalizer?.release()

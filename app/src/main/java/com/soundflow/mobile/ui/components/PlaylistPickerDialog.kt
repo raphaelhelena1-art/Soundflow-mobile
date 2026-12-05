@@ -13,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import com.soundflow.mobile.R
 import com.soundflow.mobile.playlists.Playlist
 import com.soundflow.mobile.playlists.PlaylistType
@@ -20,6 +22,7 @@ import com.soundflow.mobile.playlists.PlaylistsViewModel
 
 private val OfflinePurple = Color(0xFF9C6ADE)
 
+@OptIn(UnstableApi::class)
 @Composable
 fun PlaylistPickerDialog(
     playlists: List<Playlist>,
@@ -27,6 +30,8 @@ fun PlaylistPickerDialog(
     onDismiss: () -> Unit,
     onPlaylistChosen: (Playlist) -> Unit,
 ) {
+    val eligiblePlaylists = playlists.filterNot { it.id == PlaylistsViewModel.FAVORITES_PLAYLIST_ID }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.playlist_add_title)) },
@@ -40,12 +45,8 @@ fun PlaylistPickerDialog(
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
                 }
-                playlists.forEach { playlist ->
-                    val name = if (playlist.id == PlaylistsViewModel.FAVORITES_PLAYLIST_ID) {
-                        stringResource(R.string.playlist_favorites)
-                    } else {
-                        playlist.name
-                    }
+                eligiblePlaylists.forEach { playlist ->
+                    val name = playlist.name
                     val color = if (playlist.type == PlaylistType.OFFLINE) OfflinePurple else MaterialTheme.colorScheme.onSurface
                     Text(
                         text = name,

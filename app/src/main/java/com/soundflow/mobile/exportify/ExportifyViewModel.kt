@@ -4,7 +4,9 @@ import android.content.ContentResolver
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
 import com.soundflow.core.exportify.ExportifyCsvParser
+import com.soundflow.core.exportify.ExportifyTrack
 import com.soundflow.core.extraction.YouTubeRepository
 import com.soundflow.core.player.Track
 import com.soundflow.mobile.playlists.PlaylistsViewModel
@@ -20,8 +22,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
-
-import androidx.media3.common.util.UnstableApi
 
 data class ExportifyUiState(
     val isImporting: Boolean = false,
@@ -99,66 +99,7 @@ class ExportifyViewModel(
                     )
                 }
 
-                val semaphore = Semaphore(4)
-                val progressCounter = AtomicInteger(0)
-
-                val resolvedTracks = coroutineScope {
-                    val deferredList = parsedPlaylist.tracks.map { eTrack ->
-                        async {
-                            semaphore.withPermit {
-                                val queryDisplay = if (eTrack.artist.isNotBlank()) "${eTrack.artist} - ${eTrack.title}" else eTrack.title
-                                val currentProgress = progressCounter.incrementAndGet()
-
-                                _state.update {
-                                    it.copy(
-                                        importProgress = currentProgress,
-                                        currentImportingTrackName = queryDisplay,
-                                    )
-                                }
-
-                                val resolved = runCatching {
-                                    val bestMatch = youtubeRepository.searchBestMatch(
-                                        title = eTrack.title,
-                                        artist = eTrack.artist,
-                                        durationMs = eTrack.durationMs,
-                                    )
-                                    if (bestMatch != null) {
-                                        Track(
-                                            id = bestMatch.id,
-                                            title = eTrack.title,
-                                            artist = eTrack.artist.ifEmpty { bestMatch.uploaderName },
-                                            mediaUrl = bestMatch.id,
-                                            artworkUrl = bestMatch.thumbnailUrl,
-                                            hasVideo = false,
-                                            isDownloaded = false,
-                                        )
-                                    } else null
-                                }.getOrNull()
-
-                                delay(40)
-                                resolved
-                            }
-                        }
-                    }
-                    deferredList.awaitAll().filterNotNull()
-                }
-
-                if (resolvedTracks.isNotEmpty()) {
-                    playlistsViewModel.createPlaylistWithTracks(parsedPlaylist.name, resolvedTracks)
-                    _state.update {
-                        it.copy(
-                            isImporting = false,
-                            importSuccessMessage = "Playlist \"${parsedPlaylist.name}\" importée avec succès (${resolvedTracks.size} morceau(x) récupéré(s)) !",
-                        )
-                    }
-                } else {
-                    _state.update {
-                        it.copy(
-                            isImporting = false,
-                            errorMessage = "Aucun morceau n'a pu être résolu sur YouTube à partir de cette playlist.",
-                        )
-                    }
-                }
+                processTracksProgressive(parsedPlaylist.name, parsedPlaylist.tracks, playlistsViewModel)
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -230,66 +171,7 @@ class ExportifyViewModel(
                     )
                 }
 
-                val semaphore = Semaphore(4)
-                val progressCounter = AtomicInteger(0)
-
-                val resolvedTracks = coroutineScope {
-                    val deferredList = tracksToImport.map { eTrack ->
-                        async {
-                            semaphore.withPermit {
-                                val queryDisplay = if (eTrack.artist.isNotBlank()) "${eTrack.artist} - ${eTrack.title}" else eTrack.title
-                                val currentProgress = progressCounter.incrementAndGet()
-
-                                _state.update {
-                                    it.copy(
-                                        importProgress = currentProgress,
-                                        currentImportingTrackName = queryDisplay,
-                                    )
-                                }
-
-                                val resolved = runCatching {
-                                    val bestMatch = youtubeRepository.searchBestMatch(
-                                        title = eTrack.title,
-                                        artist = eTrack.artist,
-                                        durationMs = eTrack.durationMs,
-                                    )
-                                    if (bestMatch != null) {
-                                        Track(
-                                            id = bestMatch.id,
-                                            title = eTrack.title,
-                                            artist = eTrack.artist.ifEmpty { bestMatch.uploaderName },
-                                            mediaUrl = bestMatch.id,
-                                            artworkUrl = bestMatch.thumbnailUrl,
-                                            hasVideo = false,
-                                            isDownloaded = false,
-                                        )
-                                    } else null
-                                }.getOrNull()
-
-                                delay(40)
-                                resolved
-                            }
-                        }
-                    }
-                    deferredList.awaitAll().filterNotNull()
-                }
-
-                if (resolvedTracks.isNotEmpty()) {
-                    playlistsViewModel.createPlaylistWithTracks(parsedPlaylist.name, resolvedTracks)
-                    _state.update {
-                        it.copy(
-                            isImporting = false,
-                            importSuccessMessage = "Playlist \"${parsedPlaylist.name}\" importée avec succès (${resolvedTracks.size} morceau(x) récupéré(s)) !",
-                        )
-                    }
-                } else {
-                    _state.update {
-                        it.copy(
-                            isImporting = false,
-                            errorMessage = "Aucun morceau n'a pu être résolu sur YouTube à partir de cette playlist.",
-                        )
-                    }
-                }
+                processTracksProgressive(parsedPlaylist.name, tracksToImport, playlistsViewModel)
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -297,6 +179,110 @@ class ExportifyViewModel(
                         errorMessage = "Erreur lors de l'import Exportify : ${e.message}",
                     )
                 }
+            }
+        }
+    }
+
+    @UnstableApi
+    private suspend fun processTracksProgressive(
+        playlistName: String,
+        exportifyTracks: List<ExportifyTrack>,
+        playlistsViewModel: PlaylistsViewModel,
+    ) {
+        var createdPlaylistId: String? = null
+        var totalResolvedCount = 0
+
+        val semaphore = Semaphore(5)
+        val progressCounter = AtomicInteger(0)
+        val chunkSize = 50
+
+        val chunks = exportifyTracks.chunked(chunkSize)
+
+        for (chunk in chunks) {
+            val resolvedChunk = coroutineScope {
+                val deferredList = chunk.map { eTrack ->
+                    async {
+                        semaphore.withPermit {
+                            val queryDisplay = if (eTrack.artist.isNotBlank()) "${eTrack.artist} - ${eTrack.title}" else eTrack.title
+                            val currentProgress = progressCounter.incrementAndGet()
+
+                            _state.update {
+                                it.copy(
+                                    importProgress = currentProgress,
+                                    currentImportingTrackName = queryDisplay,
+                                )
+                            }
+
+                            val resolved = runCatching {
+                                val bestMatch = youtubeRepository.searchBestMatch(
+                                    title = eTrack.title,
+                                    artist = eTrack.artist,
+                                    durationMs = eTrack.durationMs,
+                                )
+                                if (bestMatch != null) {
+                                    Track(
+                                        id = bestMatch.id,
+                                        title = eTrack.title,
+                                        artist = eTrack.artist.ifEmpty { bestMatch.uploaderName },
+                                        mediaUrl = bestMatch.id,
+                                        artworkUrl = bestMatch.thumbnailUrl,
+                                        hasVideo = false,
+                                        isDownloaded = false,
+                                    )
+                                } else {
+                                    Track(
+                                        id = if (eTrack.artist.isNotBlank()) "${eTrack.artist} - ${eTrack.title}" else eTrack.title,
+                                        title = eTrack.title,
+                                        artist = eTrack.artist,
+                                        mediaUrl = if (eTrack.artist.isNotBlank()) "${eTrack.artist} - ${eTrack.title}" else eTrack.title,
+                                        artworkUrl = null,
+                                        hasVideo = false,
+                                        isDownloaded = false,
+                                    )
+                                }
+                            }.getOrElse {
+                                Track(
+                                    id = if (eTrack.artist.isNotBlank()) "${eTrack.artist} - ${eTrack.title}" else eTrack.title,
+                                    title = eTrack.title,
+                                    artist = eTrack.artist,
+                                    mediaUrl = if (eTrack.artist.isNotBlank()) "${eTrack.artist} - ${eTrack.title}" else eTrack.title,
+                                    artworkUrl = null,
+                                    hasVideo = false,
+                                    isDownloaded = false,
+                                )
+                            }
+
+                            delay(kotlin.random.Random.nextLong(60L, 120L))
+                            resolved
+                        }
+                    }
+                }
+                deferredList.awaitAll()
+            }
+
+            if (resolvedChunk.isNotEmpty()) {
+                totalResolvedCount += resolvedChunk.size
+                if (createdPlaylistId == null) {
+                    createdPlaylistId = playlistsViewModel.createPlaylistWithTracksReturnId(playlistName, resolvedChunk)
+                } else {
+                    playlistsViewModel.appendTracksToPlaylist(createdPlaylistId, resolvedChunk)
+                }
+            }
+        }
+
+        if (totalResolvedCount > 0) {
+            _state.update {
+                it.copy(
+                    isImporting = false,
+                    importSuccessMessage = "Playlist \"$playlistName\" importée avec succès ($totalResolvedCount morceau(x) récupéré(s)) !",
+                )
+            }
+        } else {
+            _state.update {
+                it.copy(
+                    isImporting = false,
+                    errorMessage = "Aucun morceau n'a pu être résolu sur YouTube à partir de cette playlist.",
+                )
             }
         }
     }

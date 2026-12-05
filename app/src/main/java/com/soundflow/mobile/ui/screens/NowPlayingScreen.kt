@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
@@ -160,7 +162,11 @@ fun NowPlayingScreen(
 
                     Spacer(Modifier.height(20.dp))
 
-                    // Titre/auteur à gauche, ajout à droite, au même niveau.
+                    // Titre/auteur à gauche, favori, ajout et paroles à droite.
+                    val isFavorite = remember(playlists, track.id) {
+                        playlists.any { it.id == PlaylistsViewModel.FAVORITES_PLAYLIST_ID && it.tracks.any { t -> t.id == track.id } }
+                    }
+
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(track.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -170,6 +176,13 @@ fun NowPlayingScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = { playlistsViewModel.toggleFavorite(track) }) {
+                            Icon(
+                                imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                contentDescription = "Favoris",
+                                tint = if (isFavorite) AccentGreen else LocalContentColor.current,
                             )
                         }
                         if (isAdding) {

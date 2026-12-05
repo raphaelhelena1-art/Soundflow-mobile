@@ -106,8 +106,13 @@ class LocalStore(private val context: Context) {
     }
 
     fun extractVideoId(rawId: String): String {
-        val regex = Regex("(?:v=|/v/|embed/|youtu\\.be/|/shorts/|^)([a-zA-Z0-9_-]{11})")
-        return regex.find(rawId)?.groupValues?.get(1) ?: rawId.trim()
+        if (rawId.isBlank()) return rawId
+        val youtubeRegex = Regex("""(?:v=|/v/|embed/|youtu\.be/|/shorts/)([a-zA-Z0-9_-]{11})""")
+        youtubeRegex.find(rawId)?.groupValues?.get(1)?.let { return it }
+        if (rawId.length == 11 && rawId.matches(Regex("""[a-zA-Z0-9_-]{11}"""))) {
+            return rawId
+        }
+        return rawId.trim()
     }
 
     suspend fun saveCrossfadeSeconds(seconds: Float) = withContext(Dispatchers.IO) {
@@ -146,9 +151,38 @@ class LocalStore(private val context: Context) {
             if (extractVideoId(record.id) == targetId || record.id == trackId) {
                 record.copy(
                     localUri = localUri,
+                    isDownloading = false,
+                    isFailed = false,
+                    errorMessage = null,
                     needsAudioExtraction = false,
                     thumbnailLocalUri = thumbnailLocalUri ?: record.thumbnailLocalUri,
                 )
+            } else {
+                record
+            }
+        }
+        saveDownloads(updated)
+    }
+
+    suspend fun markDownloadStarted(trackId: String) {
+        val targetId = extractVideoId(trackId)
+        val current = loadDownloads().orEmpty()
+        val updated = current.map { record ->
+            if (extractVideoId(record.id) == targetId || record.id == trackId) {
+                record.copy(isDownloading = true, isFailed = false, errorMessage = null)
+            } else {
+                record
+            }
+        }
+        saveDownloads(updated)
+    }
+
+    suspend fun markDownloadFailed(trackId: String, errorMessage: String) {
+        val targetId = extractVideoId(trackId)
+        val current = loadDownloads().orEmpty()
+        val updated = current.map { record ->
+            if (extractVideoId(record.id) == targetId || record.id == trackId) {
+                record.copy(isDownloading = false, isFailed = true, errorMessage = errorMessage)
             } else {
                 record
             }

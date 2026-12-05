@@ -140,6 +140,17 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
         persist()
     }
 
+    /** Inscription atomique groupée de plusieurs téléchargements (évite les conflits DataStore). */
+    fun recordDownloadsBatch(records: List<DownloadRecord>) {
+        if (records.isEmpty()) return
+        _downloads.update { current ->
+            val recordIds = records.map { it.id }.toSet()
+            val remaining = current.filterNot { it.id in recordIds }
+            records + remaining
+        }
+        persist()
+    }
+
     /** Marque manuellement un téléchargement comme terminé (ex: depuis YoutubeDownloadWorker). */
     fun onDownloadCompleted(trackId: String, localUri: String, thumbnailLocalUri: String? = null) {
         _downloads.update { list ->
@@ -243,7 +254,8 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
                 runCatching {
                     val fileUri = Uri.parse(localUriString)
                     if (fileUri.scheme == "file") {
-                        val file = File(fileUri.path.orEmpty())
+                        val decodedPath = Uri.decode(fileUri.path.orEmpty())
+                        val file = File(decodedPath)
                         val appFilesDir = getApplication<Application>().getExternalFilesDir(null)
                         if (appFilesDir != null && file.canonicalPath.startsWith(appFilesDir.canonicalPath) && file.exists()) {
                             file.delete()

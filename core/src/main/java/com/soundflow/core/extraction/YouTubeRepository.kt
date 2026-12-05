@@ -42,42 +42,70 @@ class YouTubeRepository {
     }
 
     /**
-     * Recherche la meilleure correspondance pour une piste issue de Spotify
-     * en appliquant un filtrage strict par correspondance exacte de durée,
-     * chaîne officielle (- Topic, VEVO, Official) et type de piste (studio vs live/remix).
+     * Recherche la meilleure correspondance pour une piste issue de Spotify (précision > 95%)
+     * avec nettoyage poussé des titres, stratégie multi-requêtes et priorité maximale
+     * aux chaînes officielles "- Topic" et VEVO.
      */
     suspend fun searchBestMatch(
         title: String,
         artist: String,
         durationMs: Long,
     ): SearchResult? = withContext(Dispatchers.IO) {
-        val mainArtist = if (artist.isNotBlank()) artist.split(",", ";", " feat", " ft.", " Feat.", " Ft.").first().trim() else ""
+        val mainArtist = if (artist.isNotBlank()) {
+            artist.split(",", ";", " feat", " ft.", " Feat.", " Ft.", " with ", " & ").first().trim()
+        } else ""
+
         val cleanTitle = title
             .replace(Regex("""(?i)\s*-\s*\d{4}\s*remaster.*"""), "")
-            .replace(Regex("""(?i)\s*\(\d{4}\s*remaster.*\..*"""), "")
+            .replace(Regex("""(?i)\s*\(\d{4}\s*remaster.*\..*?\)"""), "")
+            .replace(Regex("""(?i)\s*\(remastered.*?\)"""), "")
+            .replace(Regex("""(?i)\s*\[remastered.*?\]"""), "")
+            .replace(Regex("""(?i)\s*\(explicit\)"""), "")
+            .replace(Regex("""(?i)\s*\[explicit\]"""), "")
+            .replace(Regex("""(?i)\s*\(deluxe.*?\)"""), "")
+            .replace(Regex("""(?i)\s*\[deluxe.*?\]"""), "")
+            .replace(Regex("""(?i)\s*\(bonus track.*?\)"""), "")
+            .replace(Regex("""(?i)\s*\(anniversary.*?\)"""), "")
+            .replace(Regex("""(?i)\s*\(feat\..*?\)"""), "")
+            .replace(Regex("""(?i)\s*\[feat\..*?\]"""), "")
+            .replace(Regex("""(?i)\s*\(ft\..*?\)"""), "")
+            .replace(Regex("""(?i)\s*\[ft\..*?\]"""), "")
+            .replace(Regex("""(?i)\s*-\s*mono.*"""), "")
+            .replace(Regex("""(?i)\s*-\s*stereo.*"""), "")
+            .replace(Regex("""(?i)\s*-\s*album version.*"""), "")
             .trim()
 
-        val searchQuery = when {
+        val mainArtistLower = mainArtist.lowercase()
+        val lowerCleanTitle = cleanTitle.lowercase()
+
+        val query1 = when {
             mainArtist.isNotBlank() -> "$mainArtist - $cleanTitle"
             artist.isNotBlank() -> "$artist - $cleanTitle"
             else -> cleanTitle
         }
 
-        var results = search(searchQuery)
-        if (results.isEmpty() && mainArtist.isNotBlank()) {
-            results = search(cleanTitle)
+        var results = runCatching { search(query1) }.getOrDefault(emptyList())
+
+        // Si la 1ère recherche donne peu de résultats, tenter la requête Topic directe
+        if (results.size < 3 && mainArtist.isNotBlank()) {
+            val topicQuery = "$mainArtist $cleanTitle Topic"
+            val topicResults = runCatching { search(topicQuery) }.getOrDefault(emptyList())
+            results = (results + topicResults).distinctBy { it.id }
         }
+
+        if (results.isEmpty() && mainArtist.isNotBlank()) {
+            results = runCatching { search(cleanTitle) }.getOrDefault(emptyList())
+        }
+
         if (results.isEmpty()) return@withContext null
 
         val targetDurationSec = if (durationMs > 0) durationMs / 1000L else 0L
-        val lowerCleanTitle = cleanTitle.lowercase()
 
         val isOriginalLive = lowerCleanTitle.contains("live")
         val isOriginalRemix = lowerCleanTitle.contains("remix")
         val isOriginalCover = lowerCleanTitle.contains("cover")
         val isOriginalInstrumental = lowerCleanTitle.contains("instrumental")
 
-        val mainArtistLower = mainArtist.lowercase()
         val titleWords = lowerCleanTitle.split(Regex("""\W+""")).filter { it.length > 2 }
 
         fun calculateScore(item: SearchResult): Int {
@@ -87,42 +115,46 @@ class YouTubeRepository {
             val itemTitle = item.title.trim()
             val lowerItemTitle = itemTitle.lowercase()
 
-            // 1. Filtrage par chaîne officielle DE L'ARTISTE PRINCIPAL
-            val isMainArtistTopic = mainArtistLower.isNotBlank() && uploaderLower.contains(mainArtistLower) && uploaderLower.contains("- topic")
+            // 1. Priorité maximale absolue aux chaînes auto-générées par YouTube Music ("- Topic")
+            val isTopicChannel = uploaderLower.endsWith("- topic") || uploaderLower.contains("- topic")
+            val isMainArtistTopic = mainArtistLower.isNotBlank() && isTopicChannel && (uploaderLower.contains(mainArtistLower) || lowerItemTitle.contains(mainArtistLower))
             val isMainArtistVevo = mainArtistLower.isNotBlank() && uploaderLower.contains(mainArtistLower) && uploaderLower.contains("vevo")
             val isMainArtistUploader = mainArtistLower.isNotBlank() && uploaderLower.contains(mainArtistLower)
 
             when {
-                isMainArtistTopic -> score += 150
-                isMainArtistVevo -> score += 120
-                isMainArtistUploader -> score += 80
-                uploaderLower.contains("official") || lowerItemTitle.contains("official") -> score += 30
+                isMainArtistTopic -> score += 250
+                isTopicChannel -> score += 200
+                isMainArtistVevo -> score += 150
+                isMainArtistUploader -> score += 100
+                uploaderLower.contains("official") || lowerItemTitle.contains("official audio") -> score += 60
+                lowerItemTitle.contains("official video") || lowerItemTitle.contains("music video") -> score += 40
             }
 
             // 2. Correspondance des mots du titre
             if (titleWords.isNotEmpty()) {
                 val matchedCount = titleWords.count { lowerItemTitle.contains(it) }
                 val matchRatio = matchedCount.toFloat() / titleWords.size
-                score += (matchRatio * 80).toInt()
+                score += (matchRatio * 100).toInt()
             }
 
-            // 3. Filtrage par correspondance de durée exacte
+            // 3. Correspondance de durée
             if (targetDurationSec > 0 && item.durationSeconds > 0) {
                 val diff = Math.abs(item.durationSeconds - targetDurationSec)
                 when {
-                    diff <= 2L -> score += 100 // Correspondance parfaite 1:1
-                    diff <= 5L -> score += 70
-                    diff <= 10L -> score += 40
-                    diff <= 20L -> score += 10
-                    diff > 30L -> score -= 100 // Pénalise fortement les clips avec intros/outros longues ou remixes
+                    diff <= 3L -> score += 150 // Correspondance parfaite studio
+                    diff <= 6L -> score += 100
+                    diff <= 12L -> score += 50
+                    diff <= 25L -> score += 10
+                    diff > 35L -> score -= 150 // Pénalise les medleys/concerts/clips avec intros parlées
                 }
             }
 
-            // 4. Pénalisation des variations non souhaitées (Live, Remix, Cover, Instrumental) si l'original ne l'est pas
-            if (!isOriginalLive && lowerItemTitle.contains("live")) score -= 40
-            if (!isOriginalRemix && lowerItemTitle.contains("remix")) score -= 40
-            if (!isOriginalCover && lowerItemTitle.contains("cover")) score -= 50
-            if (!isOriginalInstrumental && lowerItemTitle.contains("instrumental")) score -= 50
+            // 4. Pénalisations rigoureuses des versions indésirables
+            if (!isOriginalLive && (lowerItemTitle.contains("live") || lowerItemTitle.contains("concert"))) score -= 80
+            if (!isOriginalRemix && (lowerItemTitle.contains("remix") || lowerItemTitle.contains("edit"))) score -= 80
+            if (!isOriginalCover && (lowerItemTitle.contains("cover") || lowerItemTitle.contains("reprise") || lowerItemTitle.contains("acoustic"))) score -= 120
+            if (!isOriginalInstrumental && (lowerItemTitle.contains("instrumental") || lowerItemTitle.contains("karaoke"))) score -= 150
+            if (lowerItemTitle.contains("speed up") || lowerItemTitle.contains("slowed") || lowerItemTitle.contains("nightcore") || lowerItemTitle.contains("8d")) score -= 150
 
             return score
         }

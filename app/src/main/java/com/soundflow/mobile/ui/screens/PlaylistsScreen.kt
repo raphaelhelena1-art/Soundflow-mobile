@@ -29,6 +29,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -74,8 +76,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
+import com.soundflow.core.player.Track
 import com.soundflow.mobile.R
 import com.soundflow.mobile.downloads.DownloadsViewModel
+import com.soundflow.mobile.downloads.performDownload
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.soundflow.mobile.MainActivity
@@ -105,6 +109,7 @@ fun PlaylistsScreen(
     var showImportDialog by remember { mutableStateOf(false) }
     var showExportifyImportDialog by remember { mutableStateOf(false) }
     var playlistToRename by remember { mutableStateOf<Playlist?>(null) }
+    var playlistToDelete by remember { mutableStateOf<Playlist?>(null) }
 
     val exportifyViewModel: ExportifyViewModel = viewModel()
     val activity = context as? MainActivity
@@ -205,7 +210,7 @@ fun PlaylistsScreen(
                         onClick = { selectedPlaylistId = playlist.id },
                         onRename = { playlistToRename = playlist },
                         onShare = { sharePlaylist(playlist) },
-                        onDelete = { viewModel.deletePlaylist(playlist.id) },
+                        onDelete = { playlistToDelete = playlist },
                     )
                 }
             }
@@ -253,6 +258,27 @@ fun PlaylistsScreen(
                 val renamed = viewModel.renamePlaylist(playlist.id, newName)
                 if (renamed) playlistToRename = null
                 renamed
+            },
+        )
+    }
+
+    playlistToDelete?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { playlistToDelete = null },
+            title = { Text(stringResource(R.string.delete_confirm_title)) },
+            text = { Text("Voulez-vous vraiment supprimer la playlist \"${playlist.name}\" ?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deletePlaylist(playlist.id)
+                    playlistToDelete = null
+                }) {
+                    Text(stringResource(R.string.delete_action), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToDelete = null }) {
+                    Text(stringResource(R.string.cancel_action))
+                }
             },
         )
     }
@@ -477,8 +503,11 @@ private fun PlaylistDetailScreen(
     onTogglePlayPause: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    var pendingTrackDownload by remember { mutableStateOf<Track?>(null) }
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val downloadsState = downloadsViewModel?.downloads?.collectAsStateWithLifecycle()
+    val downloads = downloadsState?.value.orEmpty()
 
     val numbered = playlist.tracks.mapIndexed { index, track -> index to track }
     val visible = if (query.isBlank()) {
@@ -554,8 +583,82 @@ private fun PlaylistDetailScreen(
                             isBuffering = isCurrentTrack && isBuffering,
                             onPlayClick = { if (isCurrentTrack) onTogglePlayPause() else onPlayTrack(index) },
                             trailingContent = {
-                                IconButton(onClick = { onRemoveTrack(track.id) }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = null)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (downloadsViewModel != null) {
+                                        val store = remember { com.soundflow.mobile.data.LocalStore(context) }
+                                        val targetId = store.extractVideoId(track.id)
+                                        val isVideoDownloaded = downloads.any { store.extractVideoId(it.id) == targetId && it.localUri != null && !it.isAudio }
+                                        val isAudioDownloaded = downloads.any { store.extractVideoId(it.id) == targetId && it.localUri != null && it.isAudio }
+                                        val pendingRecord = downloads.firstOrNull { store.extractVideoId(it.id) == targetId && it.localUri == null }
+
+                                        when {
+                                            pendingRecord != null && pendingRecord.isFailed -> {
+                                                IconButton(onClick = {
+                                                    coroutineScope.launch {
+                                                        performDownload(
+                                                            context = context,
+                                                            id = track.id,
+                                                            title = track.title,
+                                                            artist = track.artist,
+                                                            artworkUrl = track.artworkUrl,
+                                                            downloadVideo = !pendingRecord.isAudio,
+                                                            downloadsViewModel = downloadsViewModel,
+                                                            playlistsViewModel = playlistsViewModel,
+                                                            onMessage = { resId -> snackbarHostState.showSnackbar(context.getString(resId)) },
+                                                        )
+                                                    }
+                                                }) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Refresh,
+                                                        contentDescription = "Réessayer le téléchargement",
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                }
+                                            }
+                                            pendingRecord != null && pendingRecord.isDownloading -> {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp).padding(4.dp))
+                                            }
+                                            pendingRecord != null && !pendingRecord.isDownloading -> {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Schedule,
+                                                    contentDescription = "En file d'attente",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                    modifier = Modifier.size(20.dp).padding(2.dp),
+                                                )
+                                            }
+                                            !isVideoDownloaded -> {
+                                                IconButton(onClick = {
+                                                    if (isAudioDownloaded) {
+                                                        coroutineScope.launch {
+                                                            performDownload(
+                                                                context = context,
+                                                                id = track.id,
+                                                                title = track.title,
+                                                                artist = track.artist,
+                                                                artworkUrl = track.artworkUrl,
+                                                                downloadVideo = true,
+                                                                downloadsViewModel = downloadsViewModel,
+                                                                playlistsViewModel = playlistsViewModel,
+                                                                onMessage = { resId -> snackbarHostState.showSnackbar(context.getString(resId)) },
+                                                            )
+                                                        }
+                                                    } else {
+                                                        pendingTrackDownload = track
+                                                    }
+                                                }) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Download,
+                                                        contentDescription = "Télécharger le morceau",
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    IconButton(onClick = { onRemoveTrack(track.id) }) {
+                                        Icon(Icons.Filled.Delete, contentDescription = null)
+                                    }
                                 }
                             },
                         )
@@ -563,6 +666,56 @@ private fun PlaylistDetailScreen(
                 }
             }
         }
+    }
+
+    pendingTrackDownload?.let { track ->
+        AlertDialog(
+            onDismissRequest = { pendingTrackDownload = null },
+            title = { Text(stringResource(R.string.download_choice_title)) },
+            text = { Text("Choisissez le format de téléchargement pour \"${track.title}\" :") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val t = track
+                    pendingTrackDownload = null
+                    if (downloadsViewModel != null) {
+                        coroutineScope.launch {
+                            performDownload(
+                                context = context,
+                                id = t.id,
+                                title = t.title,
+                                artist = t.artist,
+                                artworkUrl = t.artworkUrl,
+                                downloadVideo = false,
+                                downloadsViewModel = downloadsViewModel,
+                                playlistsViewModel = playlistsViewModel,
+                                onMessage = { resId -> snackbarHostState.showSnackbar(context.getString(resId)) },
+                            )
+                        }
+                    }
+                }) { Text(stringResource(R.string.download_audio)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    val t = track
+                    pendingTrackDownload = null
+                    if (downloadsViewModel != null) {
+                        coroutineScope.launch {
+                            performDownload(
+                                context = context,
+                                id = t.id,
+                                title = t.title,
+                                artist = t.artist,
+                                artworkUrl = t.artworkUrl,
+                                downloadVideo = true,
+                                downloadsViewModel = downloadsViewModel,
+                                playlistsViewModel = playlistsViewModel,
+                                onMessage = { resId -> snackbarHostState.showSnackbar(context.getString(resId)) },
+                            )
+                        }
+                    }
+                }) { Text(stringResource(R.string.download_video)) }
+            },
+        )
     }
 }
 

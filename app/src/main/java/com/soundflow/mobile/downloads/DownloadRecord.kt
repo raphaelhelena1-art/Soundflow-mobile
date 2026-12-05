@@ -19,4 +19,10 @@ data class DownloadRecord(
     val needsAudioExtraction: Boolean = false,
     /** URI locale de la miniature téléchargée. */
     val thumbnailLocalUri: String? = null,
+    /** Vrai uniquement lorsque le Worker a réellement démarré le téléchargement du flux. */
+    val isDownloading: Boolean = false,
+    /** Vrai si le téléchargement a échoué. */
+    val isFailed: Boolean = false,
+    /** Message explicatif en cas d'erreur. */
+    val errorMessage: String? = null,
 )

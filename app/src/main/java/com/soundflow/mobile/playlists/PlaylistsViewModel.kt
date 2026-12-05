@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import com.soundflow.core.player.Track
 import com.soundflow.mobile.data.LocalStore
+import com.soundflow.mobile.downloads.DownloadRecord
 import com.soundflow.mobile.downloads.DownloadsViewModel
 import com.soundflow.mobile.downloads.performDownload
 import kotlinx.coroutines.Dispatchers
@@ -83,12 +84,13 @@ class PlaylistsViewModel(application: Application) : AndroidViewModel(applicatio
 
         viewModelScope.launch {
             store.downloadsFlow.collect { downloadsList ->
-                val completedMap = downloadsList.filter { !it.localUri.isNullOrBlank() }
-                    .associateBy { store.extractVideoId(it.id) }
+                val completedList = downloadsList.filter { !it.localUri.isNullOrBlank() }
+                if (completedList.isNotEmpty()) {
+                    val completedMapByVideoId = completedList.associateBy { store.extractVideoId(it.id) }
+                    val completedMapById = completedList.associateBy { it.id }
 
-                if (completedMap.isNotEmpty()) {
                     _downloadedTrackIds.update { current ->
-                        current + completedMap.values.map { it.id }
+                        current + completedList.map { it.id } + completedMapByVideoId.keys
                     }
                     persistDownloadedIds()
 
@@ -96,8 +98,8 @@ class PlaylistsViewModel(application: Application) : AndroidViewModel(applicatio
                         playlistsList.map { playlist ->
                             val updatedTracks = playlist.tracks.map { track ->
                                 val vId = store.extractVideoId(track.id)
-                                val match = completedMap[vId]
-                                if ((match != null) && (match.localUri != null)) {
+                                val match = completedMapByVideoId[vId] ?: completedMapById[track.id]
+                                if (match?.localUri != null) {
                                     track.copy(mediaUrl = match.localUri, isDownloaded = true)
                                 } else {
                                     track
@@ -157,21 +159,45 @@ class PlaylistsViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Crée une nouvelle playlist contenant directement des morceaux. */
     fun createPlaylistWithTracks(name: String, tracks: List<Track>, type: PlaylistType = PlaylistType.ONLINE): Boolean {
+        createPlaylistWithTracksReturnId(name, tracks, type)
+        return true
+    }
+
+    /** Crée une nouvelle playlist contenant directement des morceaux et renvoie son ID. */
+    fun createPlaylistWithTracksReturnId(name: String, tracks: List<Track>, type: PlaylistType = PlaylistType.ONLINE): String {
         var playlistName = name
         var counter = 1
         while (_playlists.value.any { it.name.equals(playlistName, ignoreCase = true) }) {
             playlistName = "$name ($counter)"
             counter++
         }
+        val newId = UUID.randomUUID().toString()
         val newPlaylist = Playlist(
-            id = UUID.randomUUID().toString(),
+            id = newId,
             name = playlistName,
             type = type,
             tracks = tracks,
         )
         _playlists.update { it + newPlaylist }
         persistPlaylists()
-        return true
+        return newId
+    }
+
+    /** Fusionne de nouveaux morceaux dans une playlist existante sans créer de doublons. */
+    fun appendTracksToPlaylist(playlistId: String, newTracks: List<Track>) {
+        if (newTracks.isEmpty()) return
+        _playlists.update { list ->
+            list.map { playlist ->
+                if (playlist.id == playlistId) {
+                    val existingIds = playlist.tracks.map { it.id }.toSet()
+                    val dedupedNewTracks = newTracks.filterNot { it.id in existingIds }
+                    playlist.copy(tracks = playlist.tracks + dedupedNewTracks)
+                } else {
+                    playlist
+                }
+            }
+        }
+        persistPlaylists()
     }
 
     /** Renomme une playlist existante. Renvoie false si le nom est vide ou déjà utilisé. */
@@ -288,7 +314,7 @@ class PlaylistsViewModel(application: Application) : AndroidViewModel(applicatio
                 // Télécharge un par un tous les morceaux qui ne sont pas encore téléchargés localement
                 for (track in payload.tracks) {
                     val isLocal = downloadsViewModel.downloads.value.any {
-                        store.extractVideoId(it.id) == store.extractVideoId(track.id) && it.localUri != null
+                        (store.extractVideoId(it.id) == store.extractVideoId(track.id) || it.id == track.id) && it.localUri != null
                     }
                     if (!isLocal) {
                         performDownload(
@@ -302,6 +328,7 @@ class PlaylistsViewModel(application: Application) : AndroidViewModel(applicatio
                             playlistsViewModel = this@PlaylistsViewModel,
                             onMessage = {},
                         )
+                        delay(1000.milliseconds)
                     }
                 }
 
@@ -328,24 +355,45 @@ class PlaylistsViewModel(application: Application) : AndroidViewModel(applicatio
             }
             persistPlaylists()
 
-            for (track in playlist.tracks) {
-                val isLocal = downloadsViewModel.downloads.value.any {
-                    store.extractVideoId(it.id) == store.extractVideoId(track.id) && it.localUri != null
+            val missingTracks = playlist.tracks.filter { track ->
+                !downloadsViewModel.downloads.value.any {
+                    (store.extractVideoId(it.id) == store.extractVideoId(track.id) || it.id == track.id) && it.localUri != null
                 }
-                if (!isLocal) {
-                    performDownload(
-                        context = context,
+            }
+
+            if (missingTracks.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                val records = missingTracks.map { track ->
+                    DownloadRecord(
                         id = track.id,
                         title = track.title,
                         artist = track.artist,
                         artworkUrl = track.artworkUrl,
-                        downloadVideo = false,
-                        downloadsViewModel = downloadsViewModel,
-                        playlistsViewModel = this@PlaylistsViewModel,
-                        onMessage = {},
+                        isAudio = true,
+                        timestampMs = now,
+                        downloadManagerId = -1L,
+                        needsAudioExtraction = false,
                     )
-                    delay(600.milliseconds) // Espacement de 600 ms entre les requêtes pour éviter le blocage HTTP 429 de YouTube
                 }
+
+                // 1. Inscription atomique globale de tous les morceaux dans DataStore
+                downloadsViewModel.recordDownloadsBatch(records)
+
+                // 2. Soumission groupée atomique à WorkManager
+                val workRequests = missingTracks.map { track ->
+                    val inputData = androidx.work.Data.Builder()
+                        .putString("TRACK_ID", track.id)
+                        .putString("TITLE", track.title)
+                        .putString("ARTIST", track.artist)
+                        .putString("ARTWORK_URL", track.artworkUrl)
+                        .putBoolean("DOWNLOAD_VIDEO", false)
+                        .build()
+                    androidx.work.OneTimeWorkRequest.Builder(com.soundflow.mobile.YoutubeDownloadWorker::class.java)
+                        .setInputData(inputData)
+                        .addTag("download_${track.id}")
+                        .build()
+                }
+                androidx.work.WorkManager.getInstance(context).enqueue(workRequests)
             }
         }
     }
