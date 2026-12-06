@@ -164,55 +164,83 @@ class SpotifyViewModel(
                         )
                     }
 
-                    val semaphore = Semaphore(4)
+                    var createdPlaylistId: String? = null
+                    val semaphore = Semaphore(5)
                     val progressCounter = AtomicInteger(0)
+                    val chunks = spotifyTracks.chunked(50)
 
-                    val resolvedTracks = coroutineScope {
-                        val deferredList = spotifyTracks.map { sTrack ->
-                            async {
-                                semaphore.withPermit {
-                                    val artistsStr = sTrack.artists.joinToString(", ") { it.name }
-                                    val query = "$artistsStr - ${sTrack.name}".trim(' ', '-')
-                                    val currentProgress = progressCounter.incrementAndGet()
+                    for (chunk in chunks) {
+                        val resolvedChunk = coroutineScope {
+                            val deferredList = chunk.map { sTrack ->
+                                async {
+                                    semaphore.withPermit {
+                                        val artistsStr = sTrack.artists.joinToString(", ") { it.name }
+                                        val query = "$artistsStr - ${sTrack.name}".trim(' ', '-')
+                                        val currentProgress = progressCounter.incrementAndGet()
 
-                                    _state.update {
-                                        it.copy(
-                                            importProgress = currentProgress,
-                                            currentImportingTrackName = query,
-                                        )
-                                    }
+                                        _state.update {
+                                            it.copy(
+                                                importProgress = currentProgress,
+                                                currentImportingTrackName = query,
+                                            )
+                                        }
 
-                                    val track = runCatching {
-                                        val topMatch = youtubeRepository.searchBestMatch(
-                                            title = sTrack.name,
-                                            artist = artistsStr,
-                                            durationMs = sTrack.durationMs,
-                                        )
-                                        if (topMatch != null) {
-                                            Track(
-                                                id = topMatch.id,
+                                        val track = runCatching {
+                                            val topMatch = youtubeRepository.searchBestMatch(
                                                 title = sTrack.name,
-                                                artist = artistsStr.ifEmpty { topMatch.uploaderName },
-                                                mediaUrl = topMatch.id,
-                                                artworkUrl = sTrack.album?.images?.firstOrNull()?.url ?: topMatch.thumbnailUrl,
+                                                artist = artistsStr,
+                                                durationMs = sTrack.durationMs,
+                                            )
+                                            if (topMatch != null) {
+                                                Track(
+                                                    id = topMatch.id,
+                                                    title = sTrack.name,
+                                                    artist = artistsStr.ifEmpty { topMatch.uploaderName },
+                                                    mediaUrl = topMatch.id,
+                                                    artworkUrl = sTrack.album?.images?.firstOrNull()?.url ?: topMatch.thumbnailUrl,
+                                                    hasVideo = false,
+                                                    isDownloaded = false,
+                                                )
+                                            } else {
+                                                Track(
+                                                    id = if (artistsStr.isNotBlank()) "$artistsStr - ${sTrack.name}" else sTrack.name,
+                                                    title = sTrack.name,
+                                                    artist = artistsStr,
+                                                    mediaUrl = if (artistsStr.isNotBlank()) "$artistsStr - ${sTrack.name}" else sTrack.name,
+                                                    artworkUrl = sTrack.album?.images?.firstOrNull()?.url,
+                                                    hasVideo = false,
+                                                    isDownloaded = false,
+                                                )
+                                            }
+                                        }.getOrElse {
+                                            Track(
+                                                id = if (artistsStr.isNotBlank()) "$artistsStr - ${sTrack.name}" else sTrack.name,
+                                                title = sTrack.name,
+                                                artist = artistsStr,
+                                                mediaUrl = if (artistsStr.isNotBlank()) "$artistsStr - ${sTrack.name}" else sTrack.name,
+                                                artworkUrl = sTrack.album?.images?.firstOrNull()?.url,
                                                 hasVideo = false,
                                                 isDownloaded = false,
                                             )
-                                        } else null
-                                    }.getOrNull()
+                                        }
 
-                                    delay(40) // Délai léger d'espacement des requêtes
-                                    track
+                                        delay(kotlin.random.Random.nextLong(60L, 120L))
+                                        track
+                                    }
                                 }
                             }
+                            deferredList.awaitAll()
                         }
-                        deferredList.awaitAll().filterNotNull()
-                    }
 
-                    if (resolvedTracks.isNotEmpty()) {
-                        playlistsViewModel.createPlaylistWithTracks(playlist.name, resolvedTracks)
-                        importedCount++
-                        totalTracksResolved += resolvedTracks.size
+                        if (resolvedChunk.isNotEmpty()) {
+                            totalTracksResolved += resolvedChunk.size
+                            if (createdPlaylistId == null) {
+                                createdPlaylistId = playlistsViewModel.createPlaylistWithTracksReturnId(playlist.name, resolvedChunk)
+                                importedCount++
+                            } else {
+                                playlistsViewModel.appendTracksToPlaylist(createdPlaylistId, resolvedChunk)
+                            }
+                        }
                     }
                 }
 

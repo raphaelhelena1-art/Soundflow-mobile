@@ -197,27 +197,35 @@ class YouTubeRepository {
      * (permet l'affichage vidéo dans le mini-lecteur), avec repli sur l'audio seul sinon.
      */
     suspend fun resolvePlaybackStreams(videoUrl: String): PlaybackStreams = withContext(Dispatchers.IO) {
-        val streamInfo = StreamInfo.getInfo(youtubeService, videoUrl)
-        val audioUrl = streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
-            ?: streamInfo.hlsUrl
-        val combinedVideo = streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }?.content
-        PlaybackStreams(audioUrl = audioUrl, combinedVideoUrl = combinedVideo)
+        runCatching {
+            val streamInfo = StreamInfo.getInfo(youtubeService, videoUrl)
+            val audioUrl = streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
+                ?: streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }?.content
+                ?: streamInfo.hlsUrl
+                ?: streamInfo.videoOnlyStreams.firstOrNull()?.content
+            val combinedVideo = streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }?.content
+            PlaybackStreams(audioUrl = audioUrl, combinedVideoUrl = combinedVideo)
+        }.getOrDefault(PlaybackStreams(null, null))
     }
 
     /**
      * Flux pour le TÉLÉCHARGEMENT. Pour la vidéo : privilégie un flux combiné (avec son),
-     * avec repli sur vidéo seule (sans son) si YouTube ne fournit plus de flux combiné —
-     * une vraie fusion audio/vidéo nécessiterait un muxage (pas encore implémenté).
+     * avec repli sur vidéo seule (sans son) si YouTube ne fournit plus de flux combiné.
      */
     suspend fun getDownloadStreams(videoUrl: String): DownloadStreams = withContext(Dispatchers.IO) {
-        val streamInfo = StreamInfo.getInfo(youtubeService, videoUrl)
-        val audioUrl = streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
-        val combinedVideo = streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }
-        val fallbackVideo = combinedVideo ?: streamInfo.videoOnlyStreams.firstOrNull()
-        DownloadStreams(
-            audioUrl = audioUrl,
-            videoUrl = fallbackVideo?.content,
-            isVideoCombinedWithAudio = combinedVideo != null,
-        )
+        runCatching {
+            val streamInfo = StreamInfo.getInfo(youtubeService, videoUrl)
+            val audioUrl = streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
+                ?: streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }?.content
+                ?: streamInfo.hlsUrl
+                ?: streamInfo.videoOnlyStreams.firstOrNull()?.content
+            val combinedVideo = streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }
+            val fallbackVideo = combinedVideo ?: streamInfo.videoOnlyStreams.firstOrNull()
+            DownloadStreams(
+                audioUrl = audioUrl,
+                videoUrl = fallbackVideo?.content,
+                isVideoCombinedWithAudio = combinedVideo != null,
+            )
+        }.getOrDefault(DownloadStreams(null, null, false))
     }
 }

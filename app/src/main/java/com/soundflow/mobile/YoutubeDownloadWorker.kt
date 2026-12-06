@@ -47,87 +47,94 @@ class YoutubeDownloadWorker(
         val store = LocalStore(applicationContext)
 
         return withContext(Dispatchers.IO) {
-            downloadSemaphore.withPermit {
-                // Étalement de 200 à 400ms au démarrage pour éviter les rafales simultanées
-                delay(kotlin.random.Random.nextLong(200L, 400L))
-                store.markDownloadStarted(trackId)
+            runCatching {
+                downloadSemaphore.withPermit {
+                    // Étalement de 200 à 400ms au démarrage pour éviter les rafales simultanées
+                    delay(kotlin.random.Random.nextLong(200L, 400L))
+                    store.markDownloadStarted(trackId)
 
-                val videoUrl = when {
-                    trackId.startsWith("http://") || trackId.startsWith("https://") -> trackId
-                    trackId.startsWith("/") -> "https://www.youtube.com$trackId"
-                    trackId.length == 11 && trackId.matches(Regex("""[a-zA-Z0-9_-]{11}""")) -> "https://www.youtube.com/watch?v=$trackId"
-                    else -> {
-                        val bestMatch = runCatching { YouTubeRepository().searchBestMatch(title, artist, 0L) }.getOrNull()
-                        val matchId = bestMatch?.id
-                        when {
-                            matchId.isNullOrBlank() -> null
-                            matchId.startsWith("http://") || matchId.startsWith("https://") -> matchId
-                            matchId.startsWith("/") -> "https://www.youtube.com$matchId"
-                            else -> "https://www.youtube.com/watch?v=$matchId"
-                        }
-                    }
-                }
-
-                if (videoUrl.isNullOrBlank()) {
-                    Log.e("SoundFlow", "Impossible de résoudre une URL YouTube valide pour : $title")
-                    store.markDownloadFailed(trackId, "URL YouTube introuvable")
-                    return@withPermit Result.failure()
-                }
-
-                var downloadedFile: File? = null
-                var attempt = 0
-
-                while (attempt < 3 && downloadedFile == null) {
-                    attempt++
-                    if (attempt > 1) {
-                        delay(kotlin.random.Random.nextLong(1500L, 3000L) * attempt)
-                    }
-
-                    // 1. Essai ultra-rapide par OkHttp Direct Stream (1-2s par morceau)
-                    Log.d("SoundFlow", "Début du téléchargement direct OkHttp pour : $title ($videoUrl) - Essai $attempt")
-                    downloadedFile = downloadWithOkHttpFallback(videoUrl, downloadVideo, soundFlowDir, safeName)
-
-                    // 2. Repli vers yt-dlp uniquement si l'extraction directe échoue
-                    if (downloadedFile == null) {
-                        Log.w("SoundFlow", "OkHttp direct n'a pas réussi, repli vers yt-dlp pour : $title - Essai $attempt")
-                        runCatching {
-                            val request = YoutubeDLRequest(videoUrl)
-                            request.addOption("--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
-                            request.addOption("--no-mtime")
-                            request.addOption("--no-playlist")
-                            request.addOption("--no-check-certificates")
-
-                            if (downloadVideo) {
-                                request.addOption("-f", "b[ext=mp4]/best[ext=mp4]/b/best")
-                            } else {
-                                request.addOption("-f", "ba[ext=m4a]/ba[ext=aac]/ba/best")
-                            }
-                            request.addOption("-o", outputFile.absolutePath)
-
-                            YoutubeDL.getInstance().execute(request) { progress, etaInSeconds, _ ->
-                                Log.d("SoundFlow", "Progression yt-dlp $title : $progress% (ETA: ${etaInSeconds}s)")
+                    val videoUrl = when {
+                        trackId.startsWith("http://") || trackId.startsWith("https://") -> trackId
+                        trackId.startsWith("/") -> "https://www.youtube.com$trackId"
+                        trackId.length == 11 && trackId.matches(Regex("""[a-zA-Z0-9_-]{11}""")) -> "https://www.youtube.com/watch?v=$trackId"
+                        else -> {
+                            val bestMatch = runCatching { YouTubeRepository().searchBestMatch(title, artist, 0L) }.getOrNull()
+                                ?: runCatching { YouTubeRepository().searchBestMatch(title, "", 0L) }.getOrNull()
+                            val matchId = bestMatch?.id
+                            when {
+                                matchId.isNullOrBlank() -> null
+                                matchId.startsWith("http://") || matchId.startsWith("https://") -> matchId
+                                matchId.startsWith("/") -> "https://www.youtube.com$matchId"
+                                else -> "https://www.youtube.com/watch?v=$matchId"
                             }
                         }
-                        downloadedFile = findDownloadedFile(soundFlowDir, safeName, extension)
+                    }
+
+                    if (videoUrl.isNullOrBlank()) {
+                        Log.e("SoundFlow", "Impossible de résoudre une URL YouTube valide pour : $title")
+                        store.markDownloadFailed(trackId, "URL YouTube introuvable")
+                        return@withPermit Result.failure()
+                    }
+
+                    var downloadedFile: File? = null
+                    var attempt = 0
+
+                    while (attempt < 3 && downloadedFile == null) {
+                        attempt++
+                        if (attempt > 1) {
+                            delay(kotlin.random.Random.nextLong(1500L, 3000L) * attempt)
+                        }
+
+                        // 1. Essai ultra-rapide par OkHttp Direct Stream (1-2s par morceau)
+                        Log.d("SoundFlow", "Début du téléchargement direct OkHttp pour : $title ($videoUrl) - Essai $attempt")
+                        downloadedFile = downloadWithOkHttpFallback(videoUrl, downloadVideo, soundFlowDir, safeName)
+
+                        // 2. Repli vers yt-dlp uniquement si l'extraction directe échoue
+                        if (downloadedFile == null) {
+                            Log.w("SoundFlow", "OkHttp direct n'a pas réussi, repli vers yt-dlp pour : $title - Essai $attempt")
+                            runCatching {
+                                val request = YoutubeDLRequest(videoUrl)
+                                request.addOption("--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
+                                request.addOption("--no-mtime")
+                                request.addOption("--no-playlist")
+                                request.addOption("--no-check-certificates")
+
+                                if (downloadVideo) {
+                                    request.addOption("-f", "b[ext=mp4]/best[ext=mp4]/b/best")
+                                } else {
+                                    request.addOption("-f", "ba[ext=m4a]/ba[ext=aac]/ba/best")
+                                }
+                                request.addOption("-o", outputFile.absolutePath)
+
+                                YoutubeDL.getInstance().execute(request) { progress, etaInSeconds, _ ->
+                                    Log.d("SoundFlow", "Progression yt-dlp $title : $progress% (ETA: ${etaInSeconds}s)")
+                                }
+                            }
+                            downloadedFile = findDownloadedFile(soundFlowDir, safeName, extension)
+                        }
+                    }
+
+                    val artworkUrl = inputData.getString("ARTWORK_URL")
+                    val thumbnailLocalUri = downloadThumbnail(artworkUrl, soundFlowDir, safeName)
+
+                    // Petite pause d'étalement avant de libérer le permis
+                    delay(kotlin.random.Random.nextLong(300L, 600L))
+
+                    if (downloadedFile != null) {
+                        Log.d("SoundFlow", "Téléchargement réussi pour : $title -> ${downloadedFile.absolutePath}")
+                        val fileUri = Uri.fromFile(downloadedFile).toString()
+                        store.markDownloadCompleted(trackId, fileUri, thumbnailLocalUri)
+                        Result.success()
+                    } else {
+                        Log.e("SoundFlow", "Téléchargement en échec définitif pour : $title")
+                        store.markDownloadFailed(trackId, "Échec du téléchargement")
+                        Result.failure()
                     }
                 }
-
-                val artworkUrl = inputData.getString("ARTWORK_URL")
-                val thumbnailLocalUri = downloadThumbnail(artworkUrl, soundFlowDir, safeName)
-
-                // Petite pause d'étalement avant de libérer le permis
-                delay(kotlin.random.Random.nextLong(300L, 600L))
-
-                if (downloadedFile != null) {
-                    Log.d("SoundFlow", "Téléchargement réussi pour : $title -> ${downloadedFile.absolutePath}")
-                    val fileUri = Uri.fromFile(downloadedFile).toString()
-                    store.markDownloadCompleted(trackId, fileUri, thumbnailLocalUri)
-                    Result.success()
-                } else {
-                    Log.e("SoundFlow", "Téléchargement en échec définitif pour : $title")
-                    store.markDownloadFailed(trackId, "Échec du téléchargement après 3 essais")
-                    Result.failure()
-                }
+            }.getOrElse { error ->
+                Log.e("SoundFlow", "Erreur critique pendant le téléchargement de : $title", error)
+                store.markDownloadFailed(trackId, error.message ?: "Erreur inconnue")
+                Result.failure()
             }
         }
     }

@@ -201,6 +201,8 @@ object SpotifyUrlParser {
         }.getOrNull()
     }
 
+    private data class PartnerQuerySpec(val operationName: String, val hash: String)
+
     private fun fetchRemainingTracksApi(
         playlistId: String,
         token: String,
@@ -213,16 +215,16 @@ object SpotifyUrlParser {
             val limit = 100
             var hasMore = true
 
-            val partnerHashes = listOf(
-                "35825220c4792db8d48db57a0754cd1c40ab505c26b68a834dd945037d6e4313", // fetchPlaylistContents
-                "130767e765b40c6b16503c809dd4ebf88e5d07c390ae513f1e9c20a4b64a4d95", // queryPlaylistTracks
-                "73fc4615d5d1230041e159a68a529fe7924e237330089aedbc84cfa9761f1c93", // fetchPlaylist
+            val partnerQueries = listOf(
+                PartnerQuerySpec("fetchPlaylistContents", "35825220c4792db8d48db57a0754cd1c40ab505c26b68a834dd945037d6e4313"),
+                PartnerQuerySpec("queryPlaylistTracks", "130767e765b40c6b16503c809dd4ebf88e5d07c390ae513f1e9c20a4b64a4d95"),
+                PartnerQuerySpec("fetchPlaylist", "73fc4615d5d1230041e159a68a529fe7924e237330089aedbc84cfa9761f1c93"),
             )
 
             while (hasMore) {
                 val sizeBefore = targetList.size
                 val reqBuilder = Request.Builder()
-                    .url("https://api.spotify.com/v1/playlists/$playlistId/tracks?limit=$limit&offset=$offset")
+                    .url("https://api.spotify.com/v1/playlists/$playlistId/tracks?limit=$limit&offset=$offset&market=from_token")
                     .header("Authorization", "Bearer $token")
                     .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
                     .header("Accept", "application/json")
@@ -279,9 +281,9 @@ object SpotifyUrlParser {
 
                 // Fallback direct sur l'API Partner de Spotify si l'API v1 standard rejette le jeton web
                 var partnerSuccess = false
-                for (hash in partnerHashes) {
+                for (pq in partnerQueries) {
                     val partnerReqBuilder = Request.Builder()
-                        .url("https://api-partner.spotify.com/pathfinder/v1/query?operationName=fetchPlaylistContents&variables=%7B%22uri%22%3A%22spotify%3Aplaylist%3A$playlistId%22%2C%22offset%22%3A$offset%2C%22limit%22%3A$limit%7D&extensions=%7B%22persistedQuery%22%3A%7B%22version%22%3A1%2C%22sha256Hash%22%3A%22$hash%22%7D%7D")
+                        .url("https://api-partner.spotify.com/pathfinder/v1/query?operationName=${pq.operationName}&variables=%7B%22uri%22%3A%22spotify%3Aplaylist%3A$playlistId%22%2C%22offset%22%3A$offset%2C%22limit%22%3A$limit%7D&extensions=%7B%22persistedQuery%22%3A%7B%22version%22%3A1%2C%22sha256Hash%22%3A%22${pq.hash}%22%7D%7D")
                         .header("Authorization", "Bearer $token")
                         .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
                         .header("App-Platform", "WebPlayer")

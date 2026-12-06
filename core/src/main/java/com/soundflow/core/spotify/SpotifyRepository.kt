@@ -108,13 +108,11 @@ class SpotifyRepository(
     suspend fun getPlaylistTracks(playlistId: String): List<SpotifyTrack> = withContext(Dispatchers.IO) {
         val token = accessToken ?: return@withContext emptyList()
         val tracks = mutableListOf<SpotifyTrack>()
-        var offset = 0
-        val limit = 50
+        var nextUrl: String? = "https://api.spotify.com/v1/playlists/$playlistId/tracks?limit=50&offset=0&market=from_token"
 
-        while (true) {
-            val url = "https://api.spotify.com/v1/playlists/$playlistId/tracks?limit=$limit&offset=$offset"
+        while (nextUrl != null) {
             val request = Request.Builder()
-                .url(url)
+                .url(nextUrl)
                 .addHeader("Authorization", "Bearer $token")
                 .get()
                 .build()
@@ -135,8 +133,8 @@ class SpotifyRepository(
                 item.track?.let { tracks.add(it) }
             }
 
-            if (page.next == null || page.items.isEmpty()) break
-            offset += limit
+            if (page.items.isEmpty()) break
+            nextUrl = page.next
         }
 
         tracks

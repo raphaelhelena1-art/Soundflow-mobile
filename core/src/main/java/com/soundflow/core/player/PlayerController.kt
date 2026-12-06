@@ -445,6 +445,10 @@ class PlayerController(private val context: Context) {
                 title = track.title,
                 artist = track.artist,
                 durationMs = 0L,
+            ) ?: youtubeRepository.searchBestMatch(
+                title = track.title,
+                artist = "",
+                durationMs = 0L,
             )
             if (bestMatch != null) {
                 val streams = youtubeRepository.resolvePlaybackStreams(bestMatch.id)
