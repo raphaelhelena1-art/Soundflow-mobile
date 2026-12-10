@@ -39,8 +39,8 @@ android {
         //noinspection GradleDependency,ExpiredTargetSdkVersion,EditedTargetSdkVersion
         //noinspection ExpiredTargetSdkVersion,EditedTargetSdkVersion,GradleDependency,OldTargetApi
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.1.0"
+        versionCode = 10
+        versionName = "1.0.9"
 
         ndk {
             abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
