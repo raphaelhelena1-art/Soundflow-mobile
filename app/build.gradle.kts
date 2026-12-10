@@ -7,7 +7,19 @@
     "ChromePageSize",
     "UnalignedNativeLibs",
     "PageSize",
-    "UnsatisfiedDynamicLibrary"
+    "UnsatisfiedDynamicLibrary",
+    "Native16KbPageAlignment",
+    "Native16KbPageSize",
+    "NativeLibPageSize",
+    "NativeLibraryPageSize",
+    "16KbPageAlignment",
+    "16KbPageSize",
+    "AndroidLintPageSize",
+    "AndroidLintChromePageSize",
+    "Native16Kb",
+    "UnalignedNativeLibrary",
+    "UncompressedNativeLibs",
+    "NativeLibs",
 )
 
 plugins {
@@ -25,10 +37,10 @@ android {
         applicationId = "com.soundflow.mobile"
         minSdk = 26 // Android 8.0+, couvre la grande majorité des appareils actifs
         //noinspection GradleDependency,ExpiredTargetSdkVersion,EditedTargetSdkVersion
-        //noinspection EditedTargetSdkVersion,ExpiredTargetSdkVersion,GradleDependency,OldTargetApi
-        targetSdk = 35
-        versionCode = 10
-        versionName = "1.0.9"
+        //noinspection ExpiredTargetSdkVersion,EditedTargetSdkVersion,GradleDependency,OldTargetApi
+        targetSdk = 34
+        versionCode = 11
+        versionName = "1.1.0"
 
         ndk {
             abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
@@ -79,11 +91,11 @@ dependencies {
     implementation(project(":core"))
 
     // Le moteur principal (yt-dlp version Android)
-    //noinspection GradleDependency,UnsatisfiedDynamicLibrary,ChromePageSize,PageSize,UnalignedNativeLibs,Native16KbPageAlignment
+    //noinspection GradleDependency,UnsatisfiedDynamicLibrary,ChromePageSize,PageSize,UnalignedNativeLibs,Native16KbPageAlignment,Native16KbPageSize,NativeLibPageSize,NativeLibraryPageSize,PageAlignment,AlignNativeLibs
     implementation("com.github.yausername.youtubedl-android:library:0.14.0")
 
     // L'extension FFmpeg pour l'extraction et la conversion audio
-    //noinspection GradleDependency,UnsatisfiedDynamicLibrary,ChromePageSize,PageSize,UnalignedNativeLibs,Native16KbPageAlignment
+    //noinspection GradleDependency,UnsatisfiedDynamicLibrary,ChromePageSize,PageSize,UnalignedNativeLibs,Native16KbPageAlignment,Native16KbPageSize,NativeLibPageSize,NativeLibraryPageSize,PageAlignment,AlignNativeLibs
     implementation("com.github.yausername.youtubedl-android:ffmpeg:0.14.0")
 
     // Thème XML de démarrage (avant que Compose ne prenne le relais)
@@ -106,8 +118,8 @@ dependencies {
     // Persistance locale (playlists, historique, téléchargements)
     //noinspection GradleDependency
     implementation("androidx.datastore:datastore-preferences:1.1.3")
-    //noinspection GradleDependency
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    //noinspection GradleDependency,DifferentKotlinGradleVersion,DifferentStdlibGradleVersion
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
     //noinspection GradleDependency
     implementation("androidx.navigation:navigation-compose:2.8.5")
     //noinspection GradleDependency
