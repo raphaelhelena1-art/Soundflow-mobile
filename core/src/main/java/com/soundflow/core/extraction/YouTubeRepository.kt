@@ -192,19 +192,43 @@ class YouTubeRepository {
         searchInfo.relatedItems.filterIsInstance<StreamInfoItem>().map(::toSearchResult)
     }
 
+    private fun toFullYoutubeUrl(urlOrId: String): String {
+        return when {
+            urlOrId.startsWith("http://") || urlOrId.startsWith("https://") -> urlOrId
+            urlOrId.startsWith("/") -> "https://www.youtube.com$urlOrId"
+            else -> "https://www.youtube.com/watch?v=$urlOrId"
+        }
+    }
+
     /**
-     * Flux pour la LECTURE : privilégie un flux combiné vidéo+audio quand YouTube en fournit un
-     * (permet l'affichage vidéo dans le mini-lecteur), avec repli sur l'audio seul sinon.
+     * Flux pour la LECTURE : privilégie l'audio M4A (AAC 100% compatible) ou le manifeste DASH / HLS.
      */
     suspend fun resolvePlaybackStreams(videoUrl: String): PlaybackStreams = withContext(Dispatchers.IO) {
         runCatching {
-            val streamInfo = StreamInfo.getInfo(youtubeService, videoUrl)
-            val audioUrl = streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
+            val fullUrl = toFullYoutubeUrl(videoUrl)
+            val streamInfo = StreamInfo.getInfo(youtubeService, fullUrl)
+            
+            // Privilégie le flux m4a (AAC) pour une compatibilité parfaite avec ExoPlayer, avec repli DASH/HLS
+            val m4aAudio = streamInfo.audioStreams.firstOrNull { 
+                it.format?.name?.contains("m4a", ignoreCase = true) == true || 
+                it.content.contains("m4a", ignoreCase = true) ||
+                it.content.contains("mime=audio%2Fmp4", ignoreCase = true)
+            }?.content
+            
+            val hlsFallback = if (!streamInfo.hlsUrl.isNullOrBlank()) streamInfo.hlsUrl else null
+
+            val audioUrl = m4aAudio
+                ?: streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
+                ?: hlsFallback
                 ?: streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }?.content
-                ?: streamInfo.hlsUrl
                 ?: streamInfo.videoOnlyStreams.firstOrNull()?.content
+
             val combinedVideo = streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }?.content
+            
+            android.util.Log.d("SoundFlow", "Flux résolu pour $videoUrl -> audioUrl: ${audioUrl != null}, hls: ${hlsFallback != null}")
             PlaybackStreams(audioUrl = audioUrl, combinedVideoUrl = combinedVideo)
+        }.onFailure { e ->
+            android.util.Log.e("SoundFlow", "Erreur lors de la résolution des flux de lecture pour : $videoUrl", e)
         }.getOrDefault(PlaybackStreams(null, null))
     }
 
@@ -214,18 +238,33 @@ class YouTubeRepository {
      */
     suspend fun getDownloadStreams(videoUrl: String): DownloadStreams = withContext(Dispatchers.IO) {
         runCatching {
-            val streamInfo = StreamInfo.getInfo(youtubeService, videoUrl)
-            val audioUrl = streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
+            val fullUrl = toFullYoutubeUrl(videoUrl)
+            val streamInfo = StreamInfo.getInfo(youtubeService, fullUrl)
+            
+            val m4aAudio = streamInfo.audioStreams.firstOrNull { 
+                it.format?.name?.contains("m4a", ignoreCase = true) == true || 
+                it.content.contains("m4a", ignoreCase = true) ||
+                it.content.contains("mime=audio%2Fmp4", ignoreCase = true)
+            }?.content
+
+            val hlsFallback = if (!streamInfo.hlsUrl.isNullOrBlank()) streamInfo.hlsUrl else null
+
+            val audioUrl = m4aAudio
+                ?: streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
+                ?: hlsFallback
                 ?: streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }?.content
-                ?: streamInfo.hlsUrl
                 ?: streamInfo.videoOnlyStreams.firstOrNull()?.content
+
             val combinedVideo = streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }
             val fallbackVideo = combinedVideo ?: streamInfo.videoOnlyStreams.firstOrNull()
+            
             DownloadStreams(
                 audioUrl = audioUrl,
                 videoUrl = fallbackVideo?.content,
                 isVideoCombinedWithAudio = combinedVideo != null,
             )
+        }.onFailure { e ->
+            android.util.Log.e("SoundFlow", "Erreur lors de la résolution des flux de téléchargement pour : $videoUrl", e)
         }.getOrDefault(DownloadStreams(null, null, false))
     }
 }

@@ -22,11 +22,7 @@ class SoundFlowDownloader(private val client: OkHttpClient) : Downloader() {
         val builder = OkHttpRequest.Builder()
             .method(request.httpMethod(), requestBody)
             .url(request.url())
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-            // Contourne la page de consentement cookies que YouTube affiche aux utilisateurs
-            // situés dans l'UE. Sans ça, on reçoit une page de consentement au lieu du vrai
-            // contenu, et l'extraction échoue avec des erreurs peu claires ("page needs to reload").
-            .header("Cookie", "CONSENT=YES+cb.20210328-17-p0.en+FX+678")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
 
         for ((headerName, headerValues) in request.headers()) {
             if (headerValues.size > 1) {

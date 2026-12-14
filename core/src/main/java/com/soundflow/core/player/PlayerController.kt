@@ -417,11 +417,17 @@ class PlayerController(private val context: Context) {
             return@withContext track
         }
 
+        val rawUrl = when {
+            track.mediaUrl.isNotBlank() && track.mediaUrl != track.id -> track.mediaUrl
+            track.id.isNotBlank() -> track.id
+            else -> ""
+        }
+
         val videoUrl = when {
-            track.mediaUrl.contains("youtube.com") || track.mediaUrl.contains("youtu.be") -> track.mediaUrl
-            track.id.contains("youtube.com") || track.id.contains("youtu.be") -> track.id
-            track.id.startsWith("http") -> track.id
-            track.id.length in 10..12 && !track.id.contains(" ") -> "https://www.youtube.com/watch?v=${track.id}"
+            rawUrl.contains("youtube.com") || rawUrl.contains("youtu.be") -> rawUrl
+            rawUrl.startsWith("/") -> "https://www.youtube.com$rawUrl"
+            rawUrl.startsWith("http") -> rawUrl
+            rawUrl.length in 10..12 && !rawUrl.contains(" ") -> "https://www.youtube.com/watch?v=$rawUrl"
             else -> null
         }
 
@@ -464,16 +470,23 @@ class PlayerController(private val context: Context) {
         }.getOrNull()
     }
 
-    private fun buildMediaItem(track: Track): MediaItem = MediaItem.Builder()
-        .setUri(track.mediaUrl)
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(track.title)
-                .setArtist(track.artist)
-                .apply { track.artworkUrl?.let { setArtworkUri(Uri.parse(it)) } }
-                .build(),
-        )
-        .build()
+    private fun buildMediaItem(track: Track): MediaItem {
+        val builder = MediaItem.Builder()
+            .setUri(track.mediaUrl)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist)
+                    .apply { track.artworkUrl?.let { setArtworkUri(Uri.parse(it)) } }
+                    .build(),
+            )
+
+        if (track.mediaUrl.contains(".m3u8", ignoreCase = true) || track.mediaUrl.contains("manifest/hls", ignoreCase = true)) {
+            builder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+        }
+
+        return builder.build()
+    }
 
     fun togglePlayPause() {
         scope.launch(Dispatchers.Main) {
@@ -570,15 +583,20 @@ class PlayerController(private val context: Context) {
 
     fun applyEqualizerPreset(preset: EqualizerPreset) {
         val eq = equalizer ?: return
-        val levels = when (preset) {
-            EqualizerPreset.FLAT -> shortArrayOf(0, 0, 0, 0, 0)
-            EqualizerPreset.BASS_BOOST -> shortArrayOf(1200, 800, 0, 0, 0)
-            EqualizerPreset.TREBLE_BOOST -> shortArrayOf(0, 0, 0, 800, 1200)
-            EqualizerPreset.VOCAL -> shortArrayOf(-200, 200, 600, 200, -200)
-        }
-        val bandCount = eq.numberOfBands.toInt()
-        for (band in 0 until bandCount) {
-            eq.setBandLevel(band.toShort(), levels.getOrElse(band) { 0 })
+        runCatching {
+            val levels = when (preset) {
+                EqualizerPreset.FLAT -> shortArrayOf(0, 0, 0, 0, 0)
+                EqualizerPreset.BASS_BOOST -> shortArrayOf(1200, 800, 0, 0, 0)
+                EqualizerPreset.TREBLE_BOOST -> shortArrayOf(0, 0, 0, 800, 1200)
+                EqualizerPreset.VOCAL -> shortArrayOf(-200, 200, 600, 200, -200)
+            }
+            val range = eq.bandLevelRange
+            val bandCount = eq.numberOfBands.toInt()
+            for (band in 0 until bandCount) {
+                val targetLevel = levels.getOrElse(band) { 0.toShort() }
+                val safeLevel = targetLevel.coerceIn(range[0], range[1])
+                eq.setBandLevel(band.toShort(), safeLevel)
+            }
         }
     }
 

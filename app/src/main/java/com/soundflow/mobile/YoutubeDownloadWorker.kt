@@ -4,12 +4,13 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.soundflow.core.download.AudioExtractor
 import com.soundflow.core.extraction.YouTubeRepository
 import com.soundflow.mobile.data.LocalStore
-import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
@@ -20,6 +21,7 @@ import okhttp3.Request as OkHttpRequest
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+@OptIn(UnstableApi::class)
 class YoutubeDownloadWorker(
     appContext: Context,
     workerParams: WorkerParameters,
@@ -38,11 +40,9 @@ class YoutubeDownloadWorker(
         val downloadVideo = inputData.getBoolean("DOWNLOAD_VIDEO", false)
 
         val safeName = title.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(80)
-        val extension = if (downloadVideo) "mp4" else "m4a"
 
         val subDir = if (downloadVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_MUSIC
         val soundFlowDir = File(applicationContext.getExternalFilesDir(subDir), "SoundFlow").apply { mkdirs() }
-        val outputFile = File(soundFlowDir, "$safeName.$extension")
 
         val store = LocalStore(applicationContext)
 
@@ -85,33 +85,8 @@ class YoutubeDownloadWorker(
                             delay(kotlin.random.Random.nextLong(1500L, 3000L) * attempt)
                         }
 
-                        // 1. Essai ultra-rapide par OkHttp Direct Stream (1-2s par morceau)
                         Log.d("SoundFlow", "Début du téléchargement direct OkHttp pour : $title ($videoUrl) - Essai $attempt")
-                        downloadedFile = downloadWithOkHttpFallback(videoUrl, downloadVideo, soundFlowDir, safeName)
-
-                        // 2. Repli vers yt-dlp uniquement si l'extraction directe échoue
-                        if (downloadedFile == null) {
-                            Log.w("SoundFlow", "OkHttp direct n'a pas réussi, repli vers yt-dlp pour : $title - Essai $attempt")
-                            runCatching {
-                                val request = YoutubeDLRequest(videoUrl)
-                                request.addOption("--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
-                                request.addOption("--no-mtime")
-                                request.addOption("--no-playlist")
-                                request.addOption("--no-check-certificates")
-
-                                if (downloadVideo) {
-                                    request.addOption("-f", "b[ext=mp4]/best[ext=mp4]/b/best")
-                                } else {
-                                    request.addOption("-f", "ba[ext=m4a]/ba[ext=aac]/ba/best")
-                                }
-                                request.addOption("-o", outputFile.absolutePath)
-
-                                YoutubeDL.getInstance().execute(request) { progress, etaInSeconds, _ ->
-                                    Log.d("SoundFlow", "Progression yt-dlp $title : $progress% (ETA: ${etaInSeconds}s)")
-                                }
-                            }
-                            downloadedFile = findDownloadedFile(soundFlowDir, safeName, extension)
-                        }
+                        downloadedFile = downloadWithOkHttpStream(videoUrl, downloadVideo, soundFlowDir, safeName)
                     }
 
                     val artworkUrl = inputData.getString("ARTWORK_URL")
@@ -120,7 +95,7 @@ class YoutubeDownloadWorker(
                     // Petite pause d'étalement avant de libérer le permis
                     delay(kotlin.random.Random.nextLong(300L, 600L))
 
-                    if (downloadedFile != null) {
+                    if (downloadedFile != null && downloadedFile.exists() && downloadedFile.length() > 0) {
                         Log.d("SoundFlow", "Téléchargement réussi pour : $title -> ${downloadedFile.absolutePath}")
                         val fileUri = Uri.fromFile(downloadedFile).toString()
                         store.markDownloadCompleted(trackId, fileUri, thumbnailLocalUri)
@@ -165,20 +140,7 @@ class YoutubeDownloadWorker(
         }.getOrNull()
     }
 
-    private fun findDownloadedFile(directory: File, safeName: String, extension: String): File? {
-        val exact = File(directory, "$safeName.$extension")
-        if (exact.exists() && exact.length() > 0) return exact
-
-        return directory.listFiles()?.firstOrNull { file ->
-            file.isFile &&
-                file.length() > 0 &&
-                !file.name.endsWith(".part") &&
-                !file.name.endsWith(".jpg") &&
-                (file.name.startsWith(safeName) || file.name.contains(safeName))
-        }
-    }
-
-    private suspend fun downloadWithOkHttpFallback(
+    private suspend fun downloadWithOkHttpStream(
         videoUrl: String,
         downloadVideo: Boolean,
         soundFlowDir: File,
@@ -193,11 +155,14 @@ class YoutubeDownloadWorker(
                 streams.audioUrl ?: streams.videoUrl
             } ?: return@runCatching null
 
+            val isAudioOnlyStream = !downloadVideo && (streams.audioUrl != null && streams.audioUrl == streamUrl)
+
             val ext = when {
                 downloadVideo -> "mp4"
-                streamUrl.contains("webm", ignoreCase = true) -> "webm"
-                streamUrl.contains("mp4", ignoreCase = true) || streamUrl.contains("m4a", ignoreCase = true) -> "m4a"
-                else -> "webm"
+                isAudioOnlyStream && (streamUrl.contains("m4a", ignoreCase = true) || streamUrl.contains("mp4", ignoreCase = true)) -> "m4a"
+                isAudioOnlyStream && streamUrl.contains("webm", ignoreCase = true) -> "webm"
+                isAudioOnlyStream -> "m4a"
+                else -> "mp4"
             }
 
             val targetFile = File(soundFlowDir, "$safeName.$ext")
@@ -205,6 +170,8 @@ class YoutubeDownloadWorker(
             val client = OkHttpClient.Builder()
                 .connectTimeout(30, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
                 .build()
 
             val request = OkHttpRequest.Builder()
@@ -212,7 +179,7 @@ class YoutubeDownloadWorker(
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            val downloadedRawFile = client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@runCatching null
                 val body = response.body ?: return@runCatching null
                 body.byteStream().use { input ->
@@ -220,8 +187,23 @@ class YoutubeDownloadWorker(
                         input.copyTo(output)
                     }
                 }
+                if (targetFile.exists() && targetFile.length() > 0) targetFile else null
+            } ?: return@runCatching null
+
+            // Si l'utilisateur voulait un audio et qu'on a dû télécharger une vidéo combinée
+            if (!downloadVideo && !isAudioOnlyStream && downloadedRawFile.name.endsWith(".mp4")) {
+                val extractedAudioFile = File(soundFlowDir, "$safeName.m4a")
+                val success = AudioExtractor(applicationContext).extractAudio(
+                    sourceUri = Uri.fromFile(downloadedRawFile).toString(),
+                    outputFilePath = extractedAudioFile.absolutePath,
+                )
+                if (success && extractedAudioFile.exists() && extractedAudioFile.length() > 0) {
+                    downloadedRawFile.delete()
+                    return@runCatching extractedAudioFile
+                }
             }
-            if (targetFile.exists() && targetFile.length() > 0) targetFile else null
+
+            downloadedRawFile
         }.getOrNull()
     }
 }

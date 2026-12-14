@@ -1,27 +1,3 @@
-@file:Suppress(
-    "GradleDependency",
-    "DifferentKotlinGradleVersion",
-    "DifferentStdlibGradleVersion",
-    "ExpiredTargetSdkVersion",
-    "EditedTargetSdkVersion",
-    "ChromePageSize",
-    "UnalignedNativeLibs",
-    "PageSize",
-    "UnsatisfiedDynamicLibrary",
-    "Native16KbPageAlignment",
-    "Native16KbPageSize",
-    "NativeLibPageSize",
-    "NativeLibraryPageSize",
-    "16KbPageAlignment",
-    "16KbPageSize",
-    "AndroidLintPageSize",
-    "AndroidLintChromePageSize",
-    "Native16Kb",
-    "UnalignedNativeLibrary",
-    "UncompressedNativeLibs",
-    "NativeLibs",
-)
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -39,26 +15,14 @@ android {
         //noinspection GradleDependency,ExpiredTargetSdkVersion,EditedTargetSdkVersion
         //noinspection ExpiredTargetSdkVersion,EditedTargetSdkVersion,GradleDependency,OldTargetApi
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.0.9"
-
-        ndk {
-            abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
-        }
+        versionCode = 11
+        versionName = "1.1.0"
     }
 
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
-        jniLibs {
-            pickFirsts += listOf("**/libpython*.so", "**/libffmpeg*.so")
-            useLegacyPackaging = true
-        }
-    }
-
-    lint {
-        disable += listOf("ChromePageSize", "PageSize", "UnalignedNativeLibs", "GradleDependency", "ExpiredTargetSdkVersion")
     }
 
     buildTypes {
@@ -89,14 +53,6 @@ android {
 
 dependencies {
     implementation(project(":core"))
-
-    // Le moteur principal (yt-dlp version Android)
-    //noinspection GradleDependency,UnsatisfiedDynamicLibrary,ChromePageSize,PageSize,UnalignedNativeLibs,Native16KbPageAlignment,Native16KbPageSize,NativeLibPageSize,NativeLibraryPageSize,PageAlignment,AlignNativeLibs
-    implementation("com.github.yausername.youtubedl-android:library:0.14.0")
-
-    // L'extension FFmpeg pour l'extraction et la conversion audio
-    //noinspection GradleDependency,UnsatisfiedDynamicLibrary,ChromePageSize,PageSize,UnalignedNativeLibs,Native16KbPageAlignment,Native16KbPageSize,NativeLibPageSize,NativeLibraryPageSize,PageAlignment,AlignNativeLibs
-    implementation("com.github.yausername.youtubedl-android:ffmpeg:0.14.0")
 
     // Thème XML de démarrage (avant que Compose ne prenne le relais)
     //noinspection GradleDependency

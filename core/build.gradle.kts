@@ -29,14 +29,14 @@ dependencies {
     api("androidx.media3:media3-session:1.4.0")
     api("androidx.media3:media3-ui:1.4.0")
     api("androidx.media3:media3-exoplayer-hls:1.4.0")
+    api("androidx.media3:media3-exoplayer-dash:1.4.0")
+    api("androidx.media3:media3-datasource-okhttp:1.4.0")
     api("androidx.media3:media3-transformer:1.4.0")
     api("com.google.guava:guava:33.2.1-android")
 
     // Extraction YouTube sans API officielle
-    // v0.26.2 (dernière stable) inclut le correctif officiel "Fix page reload required
-    // error on streams" (v0.25.1) qui corrige exactement le bug qu'on a rencontré,
-    // ainsi qu'un fix pour ne plus utiliser le client WEB pour les URLs de flux (v0.24.6).
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.2")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    implementation("org.mozilla:rhino:1.7.15")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // Base de données locale

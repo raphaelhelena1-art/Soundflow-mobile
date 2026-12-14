@@ -2,6 +2,8 @@ package com.soundflow.mobile.ui.screens
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -38,7 +40,11 @@ import com.soundflow.mobile.BuildConfig
 import com.soundflow.mobile.R
 import com.soundflow.mobile.data.LocalStore
 import com.soundflow.mobile.player.PlayerViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+import okhttp3.Request as OkHttpRequest
 
 private data class LanguageOption(val label: String, val tag: String)
 private val languageOptions = listOf(
@@ -73,6 +79,10 @@ fun ProfileScreen(playerViewModel: PlayerViewModel) {
     var selectedLanguage by remember { mutableStateOf(initialLanguage) }
     var selectedEqualizerIndex by remember { mutableStateOf(0) }
     var showResetConfirmation by remember { mutableStateOf(false) }
+
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateDialogMessage by remember { mutableStateOf<String?>(null) }
+    var updateUrlToOpen by remember { mutableStateOf<String?>(null) }
 
     val sleepTimerLabel = if (selectedSleepTimerMinutes == null) offLabel else "$selectedSleepTimerMinutes min"
 
@@ -140,12 +150,58 @@ fun ProfileScreen(playerViewModel: PlayerViewModel) {
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(stringResource(R.string.settings_version), style = MaterialTheme.typography.bodyLarge)
-                Text(BuildConfig.VERSION_NAME, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(stringResource(R.string.settings_version), style = MaterialTheme.typography.bodyLarge)
+                    Text("v${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                
+                OutlinedButton(
+                    onClick = {
+                        coroutineScope.launch(Dispatchers.IO) {
+                            isCheckingUpdate = true
+                            runCatching {
+                                val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).build()
+                                val request = OkHttpRequest.Builder()
+                                    .url("https://api.github.com/repos/raphaelhelena1-art/Soundflow-mobile/releases/latest")
+                                    .header("User-Agent", "SoundFlow-App")
+                                    .build()
+                                client.newCall(request).execute().use { response ->
+                                    if (response.isSuccessful) {
+                                        val body = response.body?.string().orEmpty()
+                                        val tagRegex = Regex(""""tag_name"\s*:\s*"([^"]+)"""")
+                                        val htmlUrlRegex = Regex(""""html_url"\s*:\s*"([^"]+)"""")
+                                        val latestTag = tagRegex.find(body)?.groupValues?.get(1)?.trim()?.removePrefix("v") ?: ""
+                                        val releaseUrl = htmlUrlRegex.find(body)?.groupValues?.get(1) ?: "https://github.com/raphaelhelena1-art/Soundflow-mobile/releases"
+                                        val currentVersion = BuildConfig.VERSION_NAME.removePrefix("v")
+
+                                        if (latestTag.isNotBlank() && isVersionNewer(latestTag, currentVersion)) {
+                                            updateDialogMessage = "Une nouvelle version (v$latestTag) est disponible !"
+                                            updateUrlToOpen = releaseUrl
+                                        } else {
+                                            updateDialogMessage = "Vous utilisez la dernière version de SoundFlow (v$currentVersion)."
+                                            updateUrlToOpen = null
+                                        }
+                                    } else {
+                                        updateDialogMessage = "Lien du projet GitHub des releases :"
+                                        updateUrlToOpen = "https://github.com/raphaelhelena1-art/Soundflow-mobile/releases"
+                                    }
+                                }
+                            }.onFailure {
+                                updateDialogMessage = "Impossible d'accéder au serveur GitHub pour la vérification."
+                                updateUrlToOpen = "https://github.com/raphaelhelena1-art/Soundflow-mobile/releases"
+                            }
+                            isCheckingUpdate = false
+                        }
+                    },
+                    modifier = Modifier.padding(top = 8.dp),
+                    enabled = !isCheckingUpdate,
+                ) {
+                    Text(if (isCheckingUpdate) "Vérification..." else "Vérifier les mises à jour")
+                }
             }
         }
 
@@ -176,6 +232,48 @@ fun ProfileScreen(playerViewModel: PlayerViewModel) {
             },
         )
     }
+
+    if (updateDialogMessage != null) {
+        AlertDialog(
+            onDismissRequest = { updateDialogMessage = null },
+            title = { Text("Mise à jour SoundFlow") },
+            text = { Text(updateDialogMessage.orEmpty()) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val targetUrl = updateUrlToOpen ?: "https://github.com/raphaelhelena1-art/Soundflow-mobile/releases"
+                        runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
+                            context.startActivity(intent)
+                        }
+                        updateDialogMessage = null
+                    },
+                ) {
+                    Text(if (updateUrlToOpen != null) "Ouvrir les Releases" else "OK")
+                }
+            },
+            dismissButton = {
+                if (updateUrlToOpen != null) {
+                    TextButton(onClick = { updateDialogMessage = null }) {
+                        Text("Fermer")
+                    }
+                }
+            },
+        )
+    }
+}
+
+private fun isVersionNewer(latest: String, current: String): Boolean {
+    val latestParts = latest.split(".").mapNotNull { it.toIntOrNull() }
+    val currentParts = current.split(".").mapNotNull { it.toIntOrNull() }
+    val maxLength = maxOf(latestParts.size, currentParts.size)
+    for (i in 0 until maxLength) {
+        val l = latestParts.getOrElse(i) { 0 }
+        val c = currentParts.getOrElse(i) { 0 }
+        if (l > c) return true
+        if (l < c) return false
+    }
+    return false
 }
 
 @Composable
