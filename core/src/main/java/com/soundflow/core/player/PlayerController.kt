@@ -434,7 +434,7 @@ class PlayerController(private val context: Context) {
         if (videoUrl != null) {
             val resolved = runCatching {
                 val streams = youtubeRepository.resolvePlaybackStreams(videoUrl)
-                val playableUrl = streams.combinedVideoUrl ?: streams.audioUrl
+                val playableUrl = streams.audioUrl ?: streams.combinedVideoUrl
                 if (playableUrl != null) {
                     track.copy(
                         mediaUrl = playableUrl,
@@ -458,7 +458,7 @@ class PlayerController(private val context: Context) {
             )
             if (bestMatch != null) {
                 val streams = youtubeRepository.resolvePlaybackStreams(bestMatch.id)
-                val playableUrl = streams.combinedVideoUrl ?: streams.audioUrl
+                val playableUrl = streams.audioUrl ?: streams.combinedVideoUrl
                 if (playableUrl != null) {
                     track.copy(
                         id = bestMatch.id,

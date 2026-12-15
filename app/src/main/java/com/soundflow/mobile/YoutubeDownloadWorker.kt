@@ -9,6 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.soundflow.core.download.AudioExtractor
+import com.soundflow.core.extraction.NewPipeInitializer
 import com.soundflow.core.extraction.YouTubeRepository
 import com.soundflow.mobile.data.LocalStore
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,8 @@ class YoutubeDownloadWorker(
         val safeName = title.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(80)
 
         val subDir = if (downloadVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_MUSIC
-        val soundFlowDir = File(applicationContext.getExternalFilesDir(subDir), "SoundFlow").apply { mkdirs() }
+        val baseDir = applicationContext.getExternalFilesDir(subDir) ?: applicationContext.filesDir
+        val soundFlowDir = File(baseDir, "SoundFlow").apply { mkdirs() }
 
         val store = LocalStore(applicationContext)
 
@@ -86,7 +88,7 @@ class YoutubeDownloadWorker(
                         }
 
                         Log.d("SoundFlow", "Début du téléchargement direct OkHttp pour : $title ($videoUrl) - Essai $attempt")
-                        downloadedFile = downloadWithOkHttpStream(videoUrl, downloadVideo, soundFlowDir, safeName)
+                        downloadedFile = downloadWithOkHttpStream(videoUrl, downloadVideo, soundFlowDir, safeName, title, artist)
                     }
 
                     val artworkUrl = inputData.getString("ARTWORK_URL")
@@ -145,17 +147,19 @@ class YoutubeDownloadWorker(
         downloadVideo: Boolean,
         soundFlowDir: File,
         safeName: String,
+        title: String,
+        artist: String,
     ): File? = withContext(Dispatchers.IO) {
         runCatching {
             val repository = YouTubeRepository()
-            val streams = repository.getDownloadStreams(videoUrl)
             val streamUrl = if (downloadVideo) {
+                val streams = repository.getDownloadStreams(videoUrl)
                 streams.videoUrl ?: streams.audioUrl
             } else {
-                streams.audioUrl ?: streams.videoUrl
+                repository.getAudioDownloadStream(videoUrl, title, artist)
             } ?: return@runCatching null
 
-            val isAudioOnlyStream = !downloadVideo && (streams.audioUrl != null && streams.audioUrl == streamUrl)
+            val isAudioOnlyStream = !downloadVideo
 
             val ext = when {
                 downloadVideo -> "mp4"
@@ -167,16 +171,12 @@ class YoutubeDownloadWorker(
 
             val targetFile = File(soundFlowDir, "$safeName.$ext")
 
-            val client = OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .build()
+            val client = NewPipeInitializer.sharedOkHttpClient
 
             val request = OkHttpRequest.Builder()
                 .url(streamUrl)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36")
+                .header("Range", "bytes=0-")
                 .build()
 
             val downloadedRawFile = client.newCall(request).execute().use { response ->
@@ -184,7 +184,12 @@ class YoutubeDownloadWorker(
                 val body = response.body ?: return@runCatching null
                 body.byteStream().use { input ->
                     targetFile.outputStream().use { output ->
-                        input.copyTo(output)
+                        val buffer = ByteArray(128 * 1024)
+                        var bytesRead: Int
+                        while (input.read(buffer).also { bytesRead = it } != -1) {
+                            output.write(buffer, 0, bytesRead)
+                        }
+                        output.flush()
                     }
                 }
                 if (targetFile.exists() && targetFile.length() > 0) targetFile else null

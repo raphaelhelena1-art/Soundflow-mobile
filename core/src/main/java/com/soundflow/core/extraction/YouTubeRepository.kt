@@ -200,36 +200,77 @@ class YouTubeRepository {
         }
     }
 
+    private val playbackStreamCache = java.util.concurrent.ConcurrentHashMap<String, PlaybackStreams>()
+
     /**
-     * Flux pour la LECTURE : privilégie l'audio M4A (AAC 100% compatible) ou le manifeste DASH / HLS.
+     * Flux pour la LECTURE : sélectionne la MEILLEURE qualité audio (bitrate maximal).
      */
     suspend fun resolvePlaybackStreams(videoUrl: String): PlaybackStreams = withContext(Dispatchers.IO) {
-        runCatching {
-            val fullUrl = toFullYoutubeUrl(videoUrl)
-            val streamInfo = StreamInfo.getInfo(youtubeService, fullUrl)
-            
-            // Privilégie le flux m4a (AAC) pour une compatibilité parfaite avec ExoPlayer, avec repli DASH/HLS
-            val m4aAudio = streamInfo.audioStreams.firstOrNull { 
-                it.format?.name?.contains("m4a", ignoreCase = true) == true || 
-                it.content.contains("m4a", ignoreCase = true) ||
-                it.content.contains("mime=audio%2Fmp4", ignoreCase = true)
-            }?.content
-            
-            val hlsFallback = if (!streamInfo.hlsUrl.isNullOrBlank()) streamInfo.hlsUrl else null
+        val fullUrl = toFullYoutubeUrl(videoUrl)
+        playbackStreamCache[fullUrl]?.let { cached ->
+            if (cached.audioUrl != null && !isUrlExpired(cached.audioUrl)) {
+                return@withContext cached
+            }
+        }
 
-            val audioUrl = m4aAudio
-                ?: streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
+        runCatching {
+            val streamInfo = StreamInfo.getInfo(youtubeService, fullUrl)
+            val hlsFallback = if (!streamInfo.hlsUrl.isNullOrBlank()) streamInfo.hlsUrl else null
+            
+            // Sélectionne le flux audio avec le bitrate LE PLUS ÉLEVÉ pour la meilleure qualité audio possible
+            val bestAudio = streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
                 ?: hlsFallback
                 ?: streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }?.content
                 ?: streamInfo.videoOnlyStreams.firstOrNull()?.content
 
             val combinedVideo = streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }?.content
-            
-            android.util.Log.d("SoundFlow", "Flux résolu pour $videoUrl -> audioUrl: ${audioUrl != null}, hls: ${hlsFallback != null}")
-            PlaybackStreams(audioUrl = audioUrl, combinedVideoUrl = combinedVideo)
+            val result = PlaybackStreams(audioUrl = bestAudio, combinedVideoUrl = combinedVideo)
+            if (bestAudio != null) {
+                playbackStreamCache[fullUrl] = result
+            }
+            result
         }.onFailure { e ->
             android.util.Log.e("SoundFlow", "Erreur lors de la résolution des flux de lecture pour : $videoUrl", e)
         }.getOrDefault(PlaybackStreams(null, null))
+    }
+
+    private fun isUrlExpired(url: String): Boolean {
+        val expireParam = Regex("""expire=(\d+)""").find(url)?.groupValues?.get(1)?.toLongOrNull() ?: return false
+        val currentSec = System.currentTimeMillis() / 1000
+        return currentSec >= (expireParam - 60)
+    }
+
+    /**
+     * Garantit l'obtention du flux audio avec la MEILLEURE qualité pour le téléchargement.
+     */
+    suspend fun getAudioDownloadStream(videoUrl: String, title: String, artist: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val fullUrl = toFullYoutubeUrl(videoUrl)
+            val streamInfo = StreamInfo.getInfo(youtubeService, fullUrl)
+
+            val bestAudio = streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
+
+            if (!bestAudio.isNullOrBlank()) {
+                return@runCatching bestAudio
+            }
+
+            // Si la vidéo est un clip lourd sans flux audio direct, recherche la piste "- Topic" officielle
+            if (title.isNotBlank()) {
+                val topicMatch = searchBestMatch(title, artist, 0L)
+                if (topicMatch != null && topicMatch.id != videoUrl) {
+                    val topicInfo = StreamInfo.getInfo(youtubeService, toFullYoutubeUrl(topicMatch.id))
+                    val topicAudio = topicInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
+
+                    if (!topicAudio.isNullOrBlank()) {
+                        return@runCatching topicAudio
+                    }
+                }
+            }
+
+            streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }?.content
+        }.onFailure { e ->
+            android.util.Log.e("SoundFlow", "Erreur lors de la résolution du flux audio pour $videoUrl", e)
+        }.getOrNull()
     }
 
     /**
@@ -242,16 +283,14 @@ class YouTubeRepository {
             val streamInfo = StreamInfo.getInfo(youtubeService, fullUrl)
             
             val m4aAudio = streamInfo.audioStreams.firstOrNull { 
+                it.itag == 140 ||
                 it.format?.name?.contains("m4a", ignoreCase = true) == true || 
-                it.content.contains("m4a", ignoreCase = true) ||
-                it.content.contains("mime=audio%2Fmp4", ignoreCase = true)
+                it.content.contains("mime=audio%2Fmp4", ignoreCase = true) ||
+                it.content.contains("m4a", ignoreCase = true)
             }?.content
-
-            val hlsFallback = if (!streamInfo.hlsUrl.isNullOrBlank()) streamInfo.hlsUrl else null
 
             val audioUrl = m4aAudio
                 ?: streamInfo.audioStreams.maxByOrNull { it.averageBitrate }?.content
-                ?: hlsFallback
                 ?: streamInfo.videoStreams.firstOrNull { !it.isVideoOnly }?.content
                 ?: streamInfo.videoOnlyStreams.firstOrNull()?.content
 

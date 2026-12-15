@@ -15,8 +15,8 @@ android {
         //noinspection GradleDependency,ExpiredTargetSdkVersion,EditedTargetSdkVersion
         //noinspection ExpiredTargetSdkVersion,EditedTargetSdkVersion,GradleDependency,OldTargetApi
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.1.0"
+        versionCode = 12
+        versionName = "1.1.1"
     }
 
     packaging {

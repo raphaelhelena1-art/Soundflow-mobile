@@ -30,17 +30,20 @@ private class InMemoryCookieJar : CookieJar {
 
 object NewPipeInitializer {
     @Volatile private var initialized = false
-
-    fun init() {
-        if (initialized) return
-        val client = OkHttpClient.Builder()
-            .cookieJar(InMemoryCookieJar())
+    val sharedCookieJar: CookieJar = InMemoryCookieJar()
+    val sharedOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .cookieJar(sharedCookieJar)
             .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
-        NewPipe.init(SoundFlowDownloader(client), Localization("fr", "FR"), ContentCountry("FR"))
+    }
+
+    fun init() {
+        if (initialized) return
+        NewPipe.init(SoundFlowDownloader(sharedOkHttpClient), Localization("fr", "FR"), ContentCountry("FR"))
         initialized = true
     }
 }

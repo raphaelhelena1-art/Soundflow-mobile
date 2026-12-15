@@ -147,19 +147,36 @@ class LocalStore(private val context: Context) {
     suspend fun markDownloadCompleted(trackId: String, localUri: String, thumbnailLocalUri: String? = null) {
         val targetId = extractVideoId(trackId)
         val current = loadDownloads().orEmpty()
-        val updated = current.map { record ->
-            if (extractVideoId(record.id) == targetId || record.id == trackId) {
-                record.copy(
-                    localUri = localUri,
-                    isDownloading = false,
-                    isFailed = false,
-                    errorMessage = null,
-                    needsAudioExtraction = false,
-                    thumbnailLocalUri = thumbnailLocalUri ?: record.thumbnailLocalUri,
-                )
-            } else {
-                record
+        val exists = current.any { extractVideoId(it.id) == targetId || it.id == trackId }
+        val updated = if (exists) {
+            current.map { record ->
+                if (extractVideoId(record.id) == targetId || record.id == trackId) {
+                    record.copy(
+                        localUri = localUri,
+                        isDownloading = false,
+                        isFailed = false,
+                        errorMessage = null,
+                        needsAudioExtraction = false,
+                        thumbnailLocalUri = thumbnailLocalUri ?: record.thumbnailLocalUri,
+                    )
+                } else {
+                    record
+                }
             }
+        } else {
+            current + DownloadRecord(
+                id = trackId,
+                title = "Téléchargement",
+                artist = "",
+                artworkUrl = null,
+                isAudio = true,
+                timestampMs = System.currentTimeMillis(),
+                downloadManagerId = -1L,
+                localUri = localUri,
+                thumbnailLocalUri = thumbnailLocalUri,
+                isDownloading = false,
+                isFailed = false,
+            )
         }
         saveDownloads(updated)
     }
@@ -167,12 +184,27 @@ class LocalStore(private val context: Context) {
     suspend fun markDownloadStarted(trackId: String) {
         val targetId = extractVideoId(trackId)
         val current = loadDownloads().orEmpty()
-        val updated = current.map { record ->
-            if (extractVideoId(record.id) == targetId || record.id == trackId) {
-                record.copy(isDownloading = true, isFailed = false, errorMessage = null)
-            } else {
-                record
+        val exists = current.any { extractVideoId(it.id) == targetId || it.id == trackId }
+        val updated = if (exists) {
+            current.map { record ->
+                if (extractVideoId(record.id) == targetId || record.id == trackId) {
+                    record.copy(isDownloading = true, isFailed = false, errorMessage = null)
+                } else {
+                    record
+                }
             }
+        } else {
+            current + DownloadRecord(
+                id = trackId,
+                title = "Téléchargement",
+                artist = "",
+                artworkUrl = null,
+                isAudio = true,
+                timestampMs = System.currentTimeMillis(),
+                downloadManagerId = -1L,
+                isDownloading = true,
+                isFailed = false,
+            )
         }
         saveDownloads(updated)
     }
