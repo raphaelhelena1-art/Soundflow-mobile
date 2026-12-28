@@ -19,6 +19,7 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+        freeCompilerArgs += listOf("-Xskip-metadata-version-check")
     }
 }
 
@@ -35,7 +36,7 @@ dependencies {
     api("com.google.guava:guava:33.2.1-android")
 
     // Extraction YouTube sans API officielle
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.2")
     implementation("org.mozilla:rhino:1.7.15")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
