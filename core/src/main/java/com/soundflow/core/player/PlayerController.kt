@@ -56,7 +56,6 @@ class PlayerController(private val context: Context) {
 
     private var queue: List<Track> = emptyList()
     private var currentIndex: Int = 0
-    private var shuffleOrder: List<Int> = emptyList()
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -223,6 +222,7 @@ class PlayerController(private val context: Context) {
                     controller.addListener(playerListener)
                     mediaController = controller
                     _player.update { controller }
+                    updateExoPlayerRepeatMode(_playbackMode.value)
                     controllerDeferred.complete(controller)
                 }.onFailure {
                     android.util.Log.e("SoundFlow", "Erreur lors de la connexion MediaController", it)
@@ -249,12 +249,7 @@ class PlayerController(private val context: Context) {
     fun skipToNext() {
         scope.launch(Dispatchers.Main) {
             val controller = getController() ?: return@launch
-            if (_playbackMode.value == PlaybackMode.SHUFFLE && queue.size > 1) {
-                val nextIndices = queue.indices.filterNot { it == currentIndex }
-                val nextIndex = nextIndices.random()
-                controller.seekTo(nextIndex, 0L)
-                controller.play()
-            } else if (controller.hasNextMediaItem()) {
+            if (controller.hasNextMediaItem()) {
                 controller.seekToNextMediaItem()
                 controller.play()
             } else if (queue.isNotEmpty()) {
@@ -267,12 +262,7 @@ class PlayerController(private val context: Context) {
     fun skipToPrevious() {
         scope.launch(Dispatchers.Main) {
             val controller = getController() ?: return@launch
-            if (_playbackMode.value == PlaybackMode.SHUFFLE && queue.size > 1) {
-                val prevIndices = queue.indices.filterNot { it == currentIndex }
-                val prevIndex = prevIndices.random()
-                controller.seekTo(prevIndex, 0L)
-                controller.play()
-            } else if (controller.hasPreviousMediaItem()) {
+            if (controller.hasPreviousMediaItem()) {
                 controller.seekToPreviousMediaItem()
                 controller.play()
             } else if (queue.isNotEmpty()) {
@@ -295,7 +285,6 @@ class PlayerController(private val context: Context) {
 
         queue = tracks
         currentIndex = startIndex.coerceIn(tracks.indices)
-        if (_playbackMode.value == PlaybackMode.SHUFFLE) regenerateShuffleOrder()
 
         _state.update {
             it.copy(
@@ -552,23 +541,14 @@ class PlayerController(private val context: Context) {
                 controller.shuffleModeEnabled = false
                 controller.repeatMode = Player.REPEAT_MODE_ALL
             }
-            PlaybackMode.SHUFFLE, PlaybackMode.SEQUENTIAL -> {
+            PlaybackMode.SEQUENTIAL -> {
+                controller.shuffleModeEnabled = false
+                controller.repeatMode = Player.REPEAT_MODE_OFF
+            }
+            PlaybackMode.SHUFFLE -> {
                 controller.shuffleModeEnabled = true
                 controller.repeatMode = Player.REPEAT_MODE_ALL
             }
-        }
-    }
-
-    private fun regenerateShuffleOrder() {
-        if (queue.isEmpty()) {
-            shuffleOrder = emptyList()
-            return
-        }
-        if (currentIndex in queue.indices) {
-            val remaining = queue.indices.filterNot { it == currentIndex }.shuffled()
-            shuffleOrder = listOf(currentIndex) + remaining
-        } else {
-            shuffleOrder = queue.indices.shuffled()
         }
     }
 
